@@ -4,9 +4,11 @@ export const mats = {
   grass: new THREE.MeshStandardMaterial({ color: 0x4f6a3d, roughness: 0.85, metalness: 0 }),
   grassDark: new THREE.MeshStandardMaterial({ color: 0x3d5530, roughness: 0.88, metalness: 0 }),
   // Болото — грязно-бурое / торфяное, явно не трава
-  swamp: new THREE.MeshStandardMaterial({ color: 0x5a4a2e, roughness: 0.97, metalness: 0 }),
-  swampDark: new THREE.MeshStandardMaterial({ color: 0x3e3424, roughness: 0.98, metalness: 0 }),
-  swampMoss: new THREE.MeshStandardMaterial({ color: 0x6a5a28, roughness: 0.92, metalness: 0 }),
+  swamp: new THREE.MeshStandardMaterial({ color: 0x41413a, roughness: 0.84 }),
+  swampDark: new THREE.MeshStandardMaterial({ color: 0x2d3539, roughness: 0.76 }),
+  swampMoss: new THREE.MeshStandardMaterial({ color: 0x827638, roughness: 0.95 }),
+  peatPool: new THREE.MeshStandardMaterial({ color: 0x456b74, roughness: 0.29, metalness: 0.2, emissive: 0x1d343b, emissiveIntensity: 0.24 }),
+  sedge: new THREE.MeshStandardMaterial({ color: 0xada75f, roughness: 0.9, side: THREE.DoubleSide }),
   road: new THREE.MeshStandardMaterial({ color: 0x8a7658, roughness: 0.9, metalness: 0 }),
   roadMud: new THREE.MeshStandardMaterial({ color: 0x6b5a42, roughness: 0.95, metalness: 0 }),
   // Вода — сине-бирюзовая, отдельно от зелени
@@ -23,13 +25,6 @@ export const mats = {
     metalness: 0.32,
     transparent: true,
     opacity: 0.86,
-  }),
-  foot: new THREE.MeshStandardMaterial({
-    color: 0xc4a86a,
-    roughness: 0.92,
-    metalness: 0,
-    transparent: true,
-    opacity: 1,
   }),
   pole: new THREE.MeshStandardMaterial({ color: 0x6b5538, roughness: 0.92, metalness: 0 }),
   shovel: new THREE.MeshStandardMaterial({ color: 0x8a9098, roughness: 0.45, metalness: 0.55 }),

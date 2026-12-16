@@ -1,4 +1,5 @@
 import type { GameState } from '../game/GameState';
+import { trailDirections } from '../world/types';
 import balance from '../../config/balance.json';
 
 export class MapRenderer {
@@ -78,7 +79,7 @@ export class MapRenderer {
         if (t.border) col = '#0a1a0c';
         else if (t.kind === 'road') col = '#7a6a4e';
         else if (t.kind === 'water' || t.river) col = t.river ? '#1a6a9a' : '#2a88b0';
-        else if (t.kind === 'swamp') col = '#5a4828';
+        else if (t.kind === 'swamp') col = t.v > 0.4 ? '#54757a' : '#405a63';
         else {
           // Лес по плотности — зелень, не путать с болотом
           const dens = t.forest;
@@ -98,13 +99,32 @@ export class MapRenderer {
             ctx.fillStyle = '#1e3a22aa';
             ctx.fillRect(ox + x * s + s * 0.3, oy + y * s + s * 0.3, s * 0.4, s * 0.4);
           }
-          if (t.foot) {
-            ctx.fillStyle = '#d2b478cc';
-            ctx.fillRect(ox + x * s + s * 0.28, oy + y * s, s * 0.44, s);
-          }
         }
       }
     }
+
+    ctx.beginPath();
+    for (const t of g.world.tiles) {
+      if (!t.seen || !t.foot || !t.trailLinks) continue;
+      const x = ox + (t.x + 0.5) * s;
+      const y = oy + (t.y + 0.5) * s;
+      const edges = trailDirections.filter(([, , bit]) => t.trailLinks & bit);
+      if (edges.length === 2) {
+        const [[ax, ay], [bx, by]] = edges;
+        ctx.moveTo(x + ax * s * 0.52, y + ay * s * 0.52);
+        ctx.quadraticCurveTo(x, y, x + bx * s * 0.52, y + by * s * 0.52);
+      } else {
+        for (const [dx, dy] of edges) {
+          ctx.moveTo(x, y);
+          ctx.lineTo(x + dx * s * 0.52, y + dy * s * 0.52);
+        }
+      }
+    }
+    ctx.lineWidth = Math.max(0.7, s * 0.38);
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#d5ab76';
+    ctx.stroke();
+    ctx.lineCap = 'butt';
 
     // Районы потери спутников
     for (const m of g.lost) {

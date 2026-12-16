@@ -1,56 +1,41 @@
 import { RNG } from '../utils/rng';
-import type { Tile, WorldData, WorldMeta, TreeSpecies } from './types';
+import { trailDirections, type Tile, type WorldData, type WorldMeta, type TreeSpecies } from './types';
 import balance from '../../config/balance.json';
 
+type Point = { x: number; y: number };
+type Layout = WorldMeta['layout'];
 const N = balance.mapSize;
+const BORDER = 6;
 
-function idx(x: number, y: number) {
-  return y * N + x;
-}
+const layouts: Record<Layout, [number, number][]> = {
+  ridge: [[0.10, 0.77], [0.26, 0.63], [0.42, 0.39], [0.62, 0.29], [0.86, 0.20]],
+  horseshoe: [[0.15, 0.72], [0.16, 0.44], [0.30, 0.23], [0.53, 0.20], [0.73, 0.33], [0.80, 0.65]],
+  crossroads: [[0.11, 0.67], [0.27, 0.58], [0.48, 0.55], [0.62, 0.40], [0.84, 0.44]],
+  meander: [[0.13, 0.22], [0.30, 0.27], [0.42, 0.53], [0.58, 0.63], [0.72, 0.51], [0.87, 0.73]],
+};
 
-function inBounds(x: number, y: number) {
-  return x >= 0 && y >= 0 && x < N && y < N;
-}
+const idx = (x: number, y: number) => y * N + x;
+const inBounds = (x: number, y: number) => x >= 0 && y >= 0 && x < N && y < N;
+const interior = (v: number) => Math.round(Math.max(BORDER + 3, Math.min(N - BORDER - 4, v)));
 
-function canWalkNoAxe(t: Tile): boolean {
-  // Генерация мира: плотины считаем проходимыми, реки — нет (обход)
-  if (t.border) return false;
-  if (t.obj === 'dam') return true;
-  if (t.kind === 'water' && (t.deep || t.river)) return false;
-  if (t.obj === 'log') return false;
-  if (t.obj === 'tree' && !t.cleared) return false;
-  return true;
-}
-
-function bfsReachable(tiles: Tile[], from: { x: number; y: number }, to: { x: number; y: number }): boolean {
-  const seen = new Uint8Array(N * N);
-  const qx: number[] = [from.x];
-  const qy: number[] = [from.y];
-  seen[idx(from.x, from.y)] = 1;
-  let head = 0;
-  const dirs = [
-    [1, 0],
-    [-1, 0],
-    [0, 1],
-    [0, -1],
-  ];
-  while (head < qx.length) {
-    const x = qx[head];
-    const y = qy[head++];
-    if (x === to.x && y === to.y) return true;
-    for (const [dx, dy] of dirs) {
-      const nx = x + dx;
-      const ny = y + dy;
-      if (!inBounds(nx, ny)) continue;
-      const i = idx(nx, ny);
-      if (seen[i]) continue;
-      if (!canWalkNoAxe(tiles[i])) continue;
-      seen[i] = 1;
-      qx.push(nx);
-      qy.push(ny);
+function box(tiles: Tile[], x1: number, y1: number, x2: number, y2: number, paint: (tile: Tile) => void) {
+  for (let y = Math.max(0, Math.floor(y1)); y <= Math.min(N - 1, Math.ceil(y2)); y++) {
+    for (let x = Math.max(0, Math.floor(x1)); x <= Math.min(N - 1, Math.ceil(x2)); x++) {
+      paint(tiles[idx(x, y)]);
     }
   }
-  return false;
+}
+
+function clearProp(t: Tile) {
+  t.obj = null;
+  t.species = null;
+}
+
+function dry(t: Tile, kind: 'grass' | 'road') {
+  clearProp(t);
+  t.kind = kind;
+  t.deep = false;
+  t.river = false;
 }
 
 function makeTile(x: number, y: number, density: number, rng: RNG): Tile {
@@ -61,598 +46,346 @@ function makeTile(x: number, y: number, density: number, rng: RNG): Tile {
     obj = 'tree';
     const s = rng.next();
     species = s < 0.38 ? 'pine' : s < 0.62 ? 'spruce' : s < 0.88 ? 'birch' : 'oak';
-  } else if (v < density + 0.07) {
-    obj = 'bush';
-  } else if (v < density + 0.1) {
-    obj = 'fern';
-  } else if (v < density + 0.115) {
-    obj = 'mushroom';
-  } else if (v < density + 0.122) {
-    obj = 'rock';
-  }
+  } else if (v < density + 0.07) obj = 'bush';
+  else if (v < density + 0.10) obj = 'fern';
+  else if (v < density + 0.115) obj = 'mushroom';
+  else if (v < density + 0.122) obj = 'rock';
   return {
-    x,
-    y,
-    kind: 'grass',
-    obj,
-    v,
-    forest: density,
-    seen: false,
-    photo: false,
-    foot: false,
-    footAxis: null,
-    deep: false,
-    river: false,
-    species,
-    scale: 0.75 + rng.next() * 0.55,
-    rot: rng.next() * Math.PI * 2,
-    cleared: false,
-    border: false,
+    x, y, kind: 'grass', obj, v, forest: density, species,
+    seen: false, photo: false, foot: false, trailLinks: 0, deep: false, river: false,
+    scale: rng.range(0.75, 1.30), rot: rng.range(0, Math.PI * 2), cleared: false, border: false,
   };
 }
 
-function box(tiles: Tile[], x1: number, y1: number, x2: number, y2: number, f: (t: Tile) => void) {
-  for (let y = Math.min(y1, y2); y <= Math.max(y1, y2); y++) {
-    for (let x = Math.min(x1, x2); x <= Math.max(x1, x2); x++) {
-      if (inBounds(x, y)) f(tiles[idx(x, y)]);
+/** Частые точки сплайна дают плавный изгиб без поворотов под прямым углом. */
+function curve(points: Point[]): Point[] {
+  const result: Point[] = [];
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[Math.max(0, i - 1)];
+    const b = points[i];
+    const c = points[i + 1];
+    const d = points[Math.min(i + 2, points.length - 1)];
+    const steps = Math.max(1, Math.ceil(Math.hypot(c.x - b.x, c.y - b.y) * 4));
+    const cubic = (p: number, q: number, r: number, s: number, t: number) =>
+      q + 0.5 * t * (r - p + t * (2 * p - 5 * q + 4 * r - s + t * (3 * (q - r) - p + s)));
+    for (let j = 0; j < steps; j++) {
+      const t = j / steps;
+      result.push({ x: cubic(a.x, b.x, c.x, d.x, t), y: cubic(a.y, b.y, c.y, d.y, t) });
     }
+  }
+  result.push(points[points.length - 1]);
+  return result;
+}
+
+function paintBand(tiles: Tile[], points: Point[], radius: number, paint: (t: Tile, distance: number) => void) {
+  for (const p of points) {
+    box(tiles, p.x - radius, p.y - radius, p.x + radius, p.y + radius, (t) => {
+      const d = Math.hypot(t.x - p.x, t.y - p.y);
+      if (d <= radius) paint(t, d);
+    });
   }
 }
 
-/** width 2..4 — качество просеки */
-function carveRoad(
-  tiles: Tile[],
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
-  width = 2,
-) {
-  const w = Math.max(2, Math.min(4, Math.floor(width)));
-  const alongDominantX = Math.abs(x2 - x1) >= Math.abs(y2 - y1);
-  let x = x1;
-  let y = y1;
-  while (true) {
-    for (let s = 0; s < w; s++) {
-      const ox = alongDominantX ? 0 : s - Math.floor((w - 1) / 2);
-      const oy = alongDominantX ? s - Math.floor((w - 1) / 2) : 0;
-      const cx = x + ox;
-      const cy = y + oy;
-      if (!inBounds(cx, cy)) continue;
-      const t = tiles[idx(cx, cy)];
-      t.kind = 'road';
-      t.obj = null;
-      t.species = null;
-      t.deep = false;
-    }
-    // Обочины
-    for (let s = -1; s <= w; s++) {
-      const ox = alongDominantX ? 0 : s - Math.floor((w - 1) / 2);
-      const oy = alongDominantX ? s - Math.floor((w - 1) / 2) : 0;
-      const sx = x + ox;
-      const sy = y + oy;
-      if (!inBounds(sx, sy)) continue;
-      const side = tiles[idx(sx, sy)];
-      if (side.kind === 'road') continue;
-      if (side.obj === 'tree' || side.obj === 'bush' || side.obj === 'log') {
-        side.obj = null;
-        side.species = null;
-        side.kind = 'grass';
-      }
-    }
-    if (x === x2 && y === y2) break;
-    if (x !== x2) x += Math.sign(x2 - x);
-    else y += Math.sign(y2 - y);
-  }
-}
-
-function clearArea(tiles: Tile[], x1: number, y1: number, x2: number, y2: number) {
-  box(tiles, x1, y1, x2, y2, (t) => {
-    t.obj = null;
-    t.species = null;
-    if (t.kind !== 'road' && t.kind !== 'water') t.kind = 'grass';
+function road(tiles: Tile[], points: Point[], width: number) {
+  paintBand(tiles, points, width + 0.8, (t, d) => {
+    if (d <= width) dry(t, 'road');
+    else if (t.obj === 'tree' || t.obj === 'bush') clearProp(t);
   });
 }
 
-function footpath(tiles: Tile[], x1: number, y1: number, x2: number, y2: number, width = 1) {
-  let x = x1;
-  let y = y1;
-  const alongX = Math.abs(x2 - x1) >= Math.abs(y2 - y1);
-  while (true) {
-    for (let w = 0; w < width; w++) {
-      const ox = alongX ? 0 : w - Math.floor((width - 1) / 2);
-      const oy = alongX ? w - Math.floor((width - 1) / 2) : 0;
-      const cx = x + ox;
-      const cy = y + oy;
-      if (!inBounds(cx, cy)) continue;
-      const t = tiles[idx(cx, cy)];
-      if (t.kind === 'water' || t.obj === 'dam' || t.obj === 'friend' || t.obj === 'camp') continue;
-      if (t.kind === 'road') continue;
-      t.kind = t.kind === 'swamp' ? 'swamp' : 'grass';
-      t.obj = null;
-      t.species = null;
-      t.foot = true;
-      t.footAxis = alongX ? 'x' : 'y';
-      t.deep = false;
+/** Превращает сплайн в цепочку клеток, связанных сторонами. */
+function gridLine(points: Point[]): Point[] {
+  const first = points[0];
+  const cells = [{ x: Math.round(first.x), y: Math.round(first.y) }];
+  for (const p of points) {
+    const x = Math.round(p.x);
+    const y = Math.round(p.y);
+    const last = cells[cells.length - 1];
+    if (last.x === x && last.y === y) continue;
+    if (last.x !== x && last.y !== y) {
+      cells.push(Math.abs(p.x - last.x) >= Math.abs(p.y - last.y) ? { x, y: last.y } : { x: last.x, y });
     }
-    if (x === x2 && y === y2) break;
-    if (x !== x2) x += Math.sign(x2 - x);
-    else y += Math.sign(y2 - y);
+    cells.push({ x, y });
+  }
+  return cells;
+}
+
+function footpath(tiles: Tile[], points: Point[], keepDry = false) {
+  let previous: Tile | undefined;
+  for (const p of gridLine(curve(points))) {
+    const t = inBounds(p.x, p.y) ? tiles[idx(p.x, p.y)] : undefined;
+    if (!t || t.border || (t.kind === 'water' && !keepDry)) {
+      previous = undefined;
+      continue;
+    }
+    if (t.kind !== 'road') {
+      if (keepDry) dry(t, 'grass');
+      else clearProp(t);
+      t.foot = true;
+    }
+    if (previous) {
+      const direction = trailDirections.find(([dx, dy]) => t.x - previous!.x === dx && t.y - previous!.y === dy);
+      if (direction) {
+        previous.trailLinks |= direction[2];
+        t.trailLinks |= direction[3];
+      }
+    }
+    previous = t;
   }
 }
 
-function safeCorridor(tiles: Tile[], a: { x: number; y: number }, b: { x: number; y: number }) {
-  let x = a.x;
-  let y = a.y;
-  while (true) {
-    if (inBounds(x, y)) {
-      const t = tiles[idx(x, y)];
-      t.obj = null;
-      t.deep = false;
-      if (t.kind === 'water') t.kind = 'grass';
-      else if (t.kind !== 'road') t.kind = 'grass';
-    }
-    if (x === b.x && y === b.y) break;
-    if (x !== b.x) x += Math.sign(b.x - x);
-    else y += Math.sign(b.y - y);
-  }
+function bodyOfWater(t: Tile, deep: boolean, river: boolean) {
+  clearProp(t);
+  t.kind = 'water';
+  t.river = river;
+  t.deep = deep;
 }
 
 function generateOnce(seed: number): WorldData {
   const rng = new RNG(seed);
+  const layout = rng.pick(Object.keys(layouts) as Layout[]);
   const tiles: Tile[] = [];
-
-  // Quarter densities — natural variation
-  const dens = [
-    [0.42 + rng.range(-0.05, 0.08), 0.48 + rng.range(-0.06, 0.1)],
-    [0.5 + rng.range(-0.08, 0.08), 0.44 + rng.range(-0.05, 0.1)],
-  ];
-
+  const phase = rng.range(0, Math.PI * 2);
+  const phaseY = rng.range(0, Math.PI * 2);
   for (let y = 0; y < N; y++) {
     for (let x = 0; x < N; x++) {
-      const qx = x < N / 2 ? 0 : 1;
-      const qy = y < N / 2 ? 0 : 1;
-      const base = dens[qy][qx];
-      const wave = 0.08 * Math.sin(x * 0.09 + seed) * Math.cos(y * 0.07);
-      tiles.push(makeTile(x, y, clamp01(base + wave), rng));
+      const wave = 0.12 * Math.sin(x * 0.057 + phase) * Math.cos(y * 0.045 + phaseY);
+      const groves = 0.09 * Math.sin((x + y) * 0.13 + phaseY);
+      tiles.push(makeTile(x, y, 0.51 + wave + groves, rng));
     }
   }
 
-  const margin = Math.floor(N * 0.06);
-  // Старт/финиш — разные углы карты, не всегда СЗ→ЮВ
-  const cornerPads = [
-    { x: rng.int(margin, margin + 18), y: rng.int(margin, margin + 24) },
-    { x: rng.int(N - margin - 24, N - margin), y: rng.int(margin, margin + 24) },
-    { x: rng.int(margin, margin + 18), y: rng.int(N - margin - 28, N - margin) },
-    { x: rng.int(N - margin - 24, N - margin), y: rng.int(N - margin - 28, N - margin) },
-  ];
-  const startCorner = rng.int(0, 3);
-  const opposite = (startCorner + 2) % 4;
-  const sideA = (startCorner + 1) % 4;
-  const sideB = (startCorner + 3) % 4;
-  const goalCorner = rng.chance(0.7) ? opposite : rng.chance(0.5) ? sideA : sideB;
-  const start = { ...cornerPads[startCorner] };
-  const goal = {
-    x: Math.max(margin, Math.min(N - margin - 1, cornerPads[goalCorner].x + rng.int(-2, 4))),
-    y: Math.max(margin, Math.min(N - margin - 1, cornerPads[goalCorner].y + rng.int(-2, 4))),
-  };
+  const point = (x: number, y: number): Point => ({ x: interior(x), y: interior(y) });
+  const offset = (p: Point, dx: number, dy: number) => point(p.x + dx, p.y + dy);
+  const anchors = layouts[layout].map(([x, y]) =>
+    point((x + rng.range(-0.025, 0.025)) * N, (y + rng.range(-0.035, 0.035)) * N));
+  if (rng.chance(0.5)) anchors.reverse();
+  const start = anchors[0];
+  const goal = anchors[anchors.length - 1];
+  const junction = anchors[Math.floor(anchors.length / 2)];
+  const main = curve(anchors);
+  road(tiles, main, 1.85);
 
-  const lerp = (a: number, b: number, t: number) => Math.round(a + (b - a) * t);
-  const jitter = (span: number) => rng.int(-span, span);
-  const x1 = Math.max(margin, Math.min(N - margin - 1, lerp(start.x, goal.x, 0.22) + jitter(28)));
-  const y1 = Math.max(margin, Math.min(N - margin - 1, lerp(start.y, goal.y, 0.2) + jitter(32)));
-  const x2 = Math.max(margin, Math.min(N - margin - 1, lerp(start.x, goal.x, 0.48) + jitter(36)));
-  const y2 = Math.max(margin, Math.min(N - margin - 1, lerp(start.y, goal.y, 0.45) + jitter(36)));
-  const x3 = Math.max(margin, Math.min(N - margin - 1, lerp(start.x, goal.x, 0.74) + jitter(28)));
-  const y3 = Math.max(margin, Math.min(N - margin - 1, lerp(start.y, goal.y, 0.72) + jitter(30)));
-  const x0 = start.x;
-  const y0 = start.y;
-
-  const campSide = rng.chance(0.5) ? 1 : -1;
-  const camp = {
-    x: Math.max(margin + 4, Math.min(N - margin - 4, x2 + campSide * rng.int(8, 22))),
-    y: Math.max(margin + 4, Math.min(N - margin - 4, y2 + rng.int(-18, -6) * (rng.chance(0.5) ? 1 : -1))),
-  };
-  const campExit = { x: Math.round((camp.x + x2) / 2), y: Math.round((camp.y + y2) / 2) };
-
-  // Main road network — not a single diagonal
-  const roads: [number, number, number, number][] = [
-    [x0, y0, x1, y1],
-    [x1, y1, x2, y2],
-    [x2, y2, x3, y3],
-    [x3, y3, goal.x, goal.y],
-    [x1, y1, x1 + rng.int(10, 28), y1 - rng.int(12, 30)],
-    [x2, y2, x2 - rng.int(16, 40), y2 + rng.int(10, 28)],
-    [x3, y3, x3 + rng.int(8, 24), y3 - rng.int(14, 32)],
-    [x2 - 20, y2 + 14, x2 + 24, y2 + 14],
-    [x1 + 8, y1, x1 + 8, y1 + rng.int(20, 40)],
-  ];
-
-  // Dead-end spur
-  const deadX = rng.int(Math.floor(N * 0.25), Math.floor(N * 0.7));
-  const deadY = rng.int(Math.floor(N * 0.25), Math.floor(N * 0.7));
-  roads.push([deadX, deadY, deadX + rng.int(-18, 18), deadY + rng.int(12, 28)]);
-
-  // Fading road that becomes grass
-  const fade = roads[rng.int(4, roads.length - 1)];
-  // Главный ход — широкая просека, ответвления уже, тупики узкие
-  const roadWidths = [4, 3, 3, 4, 2, 2, 2, 3, 2, 2];
-  carveRoad(tiles, fade[0], fade[1], fade[2], fade[3], 2);
-  roads.forEach(([a, b, c, d], i) => carveRoad(tiles, a, b, c, d, roadWidths[i] ?? 2));
-
-  // Soften a fading segment back to grass with footpath
-  box(tiles, fade[2] - 2, fade[3] - 2, fade[2] + 2, fade[3] + 2, (t) => {
-    if (t.kind === 'road' && rng.chance(0.55)) {
-      t.kind = 'grass';
-      t.foot = true;
+  // Отводы привязаны к основному ходу. Часть замыкается петлёй, часть сходит в тропку.
+  const branches: { root: Point; bend: Point; end: Point }[] = [];
+  for (let i = 0; i < anchors.length - 1; i++) {
+    const a = anchors[i];
+    const b = anchors[i + 1];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const length = Math.hypot(dx, dy);
+    const side = i % 2 === 0 ? 1 : -1;
+    const root = point(a.x + dx * 0.38, a.y + dy * 0.38);
+    const bend = offset(root, -side * dy / length * rng.range(22, 38), side * dx / length * rng.range(22, 38));
+    const end = offset(bend, dx * 0.48 + rng.range(-10, 10), dy * 0.48 + rng.range(-10, 10));
+    road(tiles, curve([root, bend, end]), i === 0 ? 1.4 : 1.12);
+    branches.push({ root, bend, end });
+    if ((layout === 'crossroads' && i === 1) || (layout === 'horseshoe' && i === 0)) {
+      road(tiles, curve([end, offset(b, -side * dy * 0.25, side * dx * 0.25), b]), 1.3);
     }
-  });
+  }
+  if (layout === 'crossroads') {
+    road(tiles, curve([offset(junction, -20, -81), offset(junction, 8, -43), junction,
+      offset(junction, 15, 42), offset(junction, -7, 76)]), 1.4);
+  }
 
-  // Прудики / озерца
-  for (let i = 0; i < 22; i++) {
-    const cx = rng.int(18, N - 18);
-    const cy = rng.int(18, N - 18);
-    const r = rng.int(2, 6);
-    box(tiles, cx - r, cy - r, cx + r, cy + r, (t) => {
-      if (t.kind === 'road') return;
-      const d = Math.hypot(t.x - cx, t.y - cy);
-      if (d <= r) {
-        t.kind = 'water';
-        t.obj = null;
-        t.deep = d < r * 0.55;
-        t.river = false;
-      }
+  const campBranch = branches[Math.floor(branches.length / 2)];
+  const campExit = campBranch.end;
+  const camp = offset(campExit, rng.range(12, 21), rng.range(-26, -17));
+  const pond = offset(goal, goal.x > anchors[anchors.length - 2].x ? 14 : -14, 11);
+
+  // Вода и мокрые низины группируются вокруг нескольких водосборов.
+  const wetlands: Point[] = [];
+  for (let i = 0; i < 4; i++) {
+    const a = point(rng.range(0.16, 0.84) * N, rng.range(0.14, 0.40) * N);
+    const b = offset(a, rng.range(-62, 62), rng.range(59, 115));
+    const middle = offset({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, rng.range(16, 28), rng.range(-12, 12));
+    const river = curve([a, middle, offset(middle, rng.range(-39, -21), rng.range(12, 26)), b]);
+    paintBand(tiles, river, 1.2 + i * 0.18, (t, d) => {
+      if (t.kind !== 'road') bodyOfWater(t, t.deep || d < 0.72, true);
     });
+    wetlands.push(middle, a, b);
   }
-
-  // Речки / канавы (на карте) + бобровые плотины-переправы
-  const rivers: [number, number, number, number][] = [
-    [x1 + 4, y1 - 18, x2 - 6, y2 + 22],
-    [x2 + 10, y2 - 30, x3 - 8, y3 + 18],
-    [x3 + 4, y3 - 22, goal.x - 10, goal.y + 8],
-    [rng.int(40, N - 60), rng.int(30, N - 80), rng.int(80, N - 30), rng.int(90, N - 20)],
-  ];
-  for (const [ax, ay, bx, by] of rivers) {
-    carveRiver(tiles, ax, ay, bx, by, rng);
-  }
-
-  // Болота — кочки и другая трава
-  for (let i = 0; i < 18; i++) {
-    const cx = rng.int(20, N - 20);
-    const cy = rng.int(20, N - 20);
-    const r = rng.int(3, 7);
-    box(tiles, cx - r, cy - r, cx + r, cy + r, (t) => {
-      if (t.kind === 'road' || t.kind === 'water') return;
-      const d = Math.hypot(t.x - cx, t.y - cy);
-      if (d <= r && rng.chance(0.82)) {
+  for (let i = 0; i < 17; i++) {
+    const center = i < wetlands.length ? offset(wetlands[i], rng.range(-14, 14), rng.range(-14, 14))
+      : point(rng.range(0.12, 0.88) * N, rng.range(0.12, 0.88) * N);
+    const rx = rng.range(5, 12);
+    const ry = rng.range(3, 10);
+    const angle = rng.range(0, Math.PI);
+    const co = Math.cos(angle);
+    const si = Math.sin(angle);
+    const span = Math.max(rx, ry) * 1.2;
+    box(tiles, center.x - span, center.y - span, center.x + span, center.y + span, (t) => {
+      if (t.kind !== 'grass') return;
+      const x = t.x - center.x;
+      const y = t.y - center.y;
+      const r = Math.hypot((x * co - y * si) / rx, (x * si + y * co) / ry);
+      if (r < 1 + 0.14 * Math.sin(x * 0.78 + y * 0.93 + angle)) {
+        clearProp(t);
         t.kind = 'swamp';
-        t.obj = null;
-        t.deep = false;
-        t.v = Math.min(t.v, 0.35);
       }
     });
   }
-
-  // Beaver pond near goal
-  const px = goal.x - rng.int(10, 18);
-  const py = goal.y - rng.int(6, 14);
-  box(tiles, px - 6, py - 5, px + 6, py + 4, (t) => {
-    if (t.kind === 'road') return;
-    t.kind = 'water';
-    t.obj = null;
-    t.deep = Math.hypot(t.x - px, t.y - py) < 3.2;
-    t.river = false;
-  });
-  placeDam(tiles, px - 4, py);
-  placeDam(tiles, px + 3, py - 1);
-
-  // Logs / windfall
-  for (let i = 0; i < 36; i++) {
-    const lx = rng.int(12, N - 12);
-    const ly = rng.int(12, N - 12);
-    const t = tiles[idx(lx, ly)];
-    if ((t.kind === 'grass' || t.kind === 'swamp') && t.obj !== 'camp') {
-      t.obj = 'log';
-      t.species = null;
+  for (let i = 0; i < 14; i++) {
+    const p = i === 0 ? pond : offset(rng.pick(wetlands), rng.range(-25, 25), rng.range(-20, 20));
+    const r = i === 0 ? 8 : rng.int(3, 6);
+    box(tiles, p.x - r, p.y - r, p.x + r, p.y + r, (t) => {
+      const d = Math.hypot(t.x - p.x, (t.y - p.y) * 1.18);
+      if (d <= r && t.kind !== 'road' && !t.river) bodyOfWater(t, d < r * 0.6, false);
+    });
+  }
+  const dam = tiles[idx(pond.x, pond.y + 3)];
+  if (dam.kind === 'water') {
+    dam.obj = 'dam';
+    dam.deep = false;
+  }
+  // Встроенные в поток плотины перекрывают всю ширину русла до сухого берега.
+  for (const p of wetlands) {
+    for (const [dx, dy] of [[1, 0], [0, 1]]) {
+      const crossing: Tile[] = [];
+      for (let d = -4; d <= 4; d++) {
+        const t = tiles[idx(p.x + d * dx, p.y + d * dy)];
+        if (t.river) crossing.push(t);
+      }
+      if (crossing.length < 2 || crossing.length > 4) continue;
+      const first = crossing[0];
+      const last = crossing[crossing.length - 1];
+      if (last.x - first.x + last.y - first.y !== crossing.length - 1) continue;
+      for (const t of crossing) {
+        t.obj = 'dam';
+        t.deep = false;
+      }
+      break;
     }
   }
 
-  // Бобровые погрызы — +30% и тяга к воде
-  for (let i = 0; i < 130; i++) {
-    const gx = rng.int(8, N - 8);
-    const gy = rng.int(8, N - 8);
-    const t = tiles[idx(gx, gy)];
-    const nearGoal = Math.hypot(gx - goal.x, gy - goal.y);
-    const nearWater = nearWaterScore(tiles, gx, gy);
-    let chance = nearGoal < 50 ? 0.62 : nearGoal < 90 ? 0.34 : 0.16;
-    chance *= 1.3; // +30%
-    chance += nearWater * 0.28;
-    if (
-      (t.kind === 'grass' || t.kind === 'swamp') &&
-      t.obj !== 'camp' &&
-      t.obj !== 'friend' &&
-      rng.chance(Math.min(0.92, chance))
-    ) {
-      t.obj = 'gnaw';
-      t.species = 'birch';
-      t.scale = 0.7 + rng.next() * 0.35;
-    }
+  for (const [i, branch] of branches.entries()) {
+    const next = branches[(i + 1) % branches.length];
+    footpath(tiles, [branch.end, offset(branch.end, rng.range(-21, 21), rng.range(12, 27)), next.bend]);
+    footpath(tiles, [branch.root, offset(branch.root, rng.range(-23, 23), rng.range(-26, -12)),
+      offset(branch.bend, rng.range(-15, 15), rng.range(-14, 14))]);
   }
-
-  // Тропинки через лес (могут теряться взглядом ночью)
-  footpath(tiles, x1, y1, x2 - 5, y2 + 8, 2);
-  footpath(tiles, x2, y2, campExit.x, campExit.y, 2);
-  footpath(tiles, x3 - 10, y3, goal.x - 6, goal.y - 4, 2);
-  footpath(tiles, x1 + 8, y1 - 12, x2 + 10, y2 - 8, 1);
-  footpath(tiles, x2 - 18, y2 + 6, x3 - 14, y3 + 4, 1);
-  footpath(tiles, x2 + 4, y2 + 16, x3 + 8, y3 - 10, 1);
-  // Случайные лесные тропки
-  for (let i = 0; i < 8; i++) {
-    const ax = rng.int(margin + 10, N - margin - 10);
-    const ay = rng.int(margin + 10, N - margin - 10);
-    const bx = Math.max(margin, Math.min(N - margin, ax + rng.int(-35, 35)));
-    const by = Math.max(margin, Math.min(N - margin, ay + rng.int(-35, 35)));
-    footpath(tiles, ax, ay, bx, by, 1);
-  }
-
-  // Camp pocket
-  clearArea(tiles, camp.x - 3, camp.y - 3, camp.x + 3, camp.y + 2);
-  clearArea(tiles, campExit.x - 1, campExit.y - 1, camp.x + 1, camp.y + 1);
-  // Surround with trees to hide
+  // Свободный вход в лагерь по узкой тропинке.
+  box(tiles, camp.x - 3, camp.y - 3, camp.x + 3, camp.y + 2, (t) => dry(t, t.kind === 'road' ? 'road' : 'grass'));
+  footpath(tiles, [campExit, offset(campExit, (camp.x - campExit.x) * 0.72, -7), camp], true);
   box(tiles, camp.x - 6, camp.y - 6, camp.x + 6, camp.y + 5, (t) => {
     const d = Math.hypot(t.x - camp.x, t.y - camp.y);
-    if (d > 3.5 && d < 6.2 && t.kind === 'grass' && rng.chance(0.72)) {
+    if (d > 3.5 && d < 6.2 && t.kind === 'grass' && !t.foot && rng.chance(0.72)) {
       t.obj = 'tree';
-      t.species = rng.pick(['pine', 'spruce', 'birch'] as TreeSpecies[]);
+      t.species = rng.pick<TreeSpecies>(['pine', 'spruce', 'birch']);
     }
   });
-  // Ensure corridors first, then place landmarks so they are not wiped
-  safeCorridor(tiles, start, { x: x1, y: y1 });
-  safeCorridor(tiles, { x: x1, y: y1 }, { x: x2, y: y2 });
-  safeCorridor(tiles, campExit, camp);
-  safeCorridor(tiles, campExit, { x: x2, y: y2 });
-  safeCorridor(tiles, { x: x2, y: y2 }, { x: x3, y: y3 });
-  safeCorridor(tiles, { x: x3, y: y3 }, goal);
 
-  // Clear start/goal pads
-  clearArea(tiles, start.x - 2, start.y - 2, start.x + 2, start.y + 2);
-  clearArea(tiles, goal.x - 2, goal.y - 2, goal.x + 2, goal.y + 2);
-
-  tiles[idx(camp.x, camp.y)].obj = 'camp';
-  tiles[idx(camp.x, camp.y)].kind = 'grass';
-  tiles[idx(camp.x, camp.y)].deep = false;
-  if (inBounds(camp.x - 1, camp.y)) {
-    tiles[idx(camp.x - 1, camp.y)].obj = 'shelter';
-    tiles[idx(camp.x - 1, camp.y)].kind = 'grass';
+  for (let i = 0; i < 210; i++) {
+    const center = i < 90 ? pond : rng.pick(wetlands);
+    const p = offset(center, rng.range(-41, 41), rng.range(-41, 41));
+    const t = tiles[idx(p.x, p.y)];
+    if (t.kind !== 'grass' || t.foot || t.obj === 'gnaw') continue;
+    t.obj = i % 5 === 0 ? 'log' : 'gnaw';
+    t.species = t.obj === 'gnaw' ? 'birch' : null;
   }
-  // Два остова под палатки (жерди)
-  if (inBounds(camp.x - 2, camp.y + 1)) {
-    tiles[idx(camp.x - 2, camp.y + 1)].obj = 'frame';
-    tiles[idx(camp.x - 2, camp.y + 1)].kind = 'grass';
+  for (const p of [start, goal]) {
+    box(tiles, p.x - 2, p.y - 2, p.x + 2, p.y + 2, (t) => dry(t, t.kind === 'road' ? 'road' : 'grass'));
   }
-  if (inBounds(camp.x + 2, camp.y + 1)) {
-    tiles[idx(camp.x + 2, camp.y + 1)].obj = 'frame';
-    tiles[idx(camp.x + 2, camp.y + 1)].kind = 'grass';
-  }
-  if (inBounds(camp.x + 1, camp.y + 1)) tiles[idx(camp.x + 1, camp.y + 1)].obj = 'stump';
-  if (inBounds(camp.x - 1, camp.y + 1)) tiles[idx(camp.x - 1, camp.y + 1)].obj = 'stump';
-
-  tiles[idx(goal.x, goal.y)].obj = 'friend';
-  tiles[idx(goal.x, goal.y)].kind = 'grass';
-  tiles[idx(goal.x, goal.y)].deep = false;
-
-  // Берег у финиша — «за» целью относительно старта
-  {
-    const wx = Math.sign(goal.x - start.x) || 1;
-    const wy = Math.sign(goal.y - start.y) || 1;
-    const xA = goal.x + (wx > 0 ? -1 : -3);
-    const xB = goal.x + (wx > 0 ? 2 : 1);
-    const yA = goal.y + (wy > 0 ? 1 : -4);
-    const yB = goal.y + (wy > 0 ? 4 : -1);
-    box(tiles, xA, yA, xB, yB, (t) => {
-      if (t.obj !== 'friend') {
-        t.kind = 'water';
-        t.deep = false;
-        t.obj = null;
-      }
-    });
-  }
-
-  const meta: WorldMeta = { seed, start, goal, camp, campExit, size: N };
-  const oriented = orientWorld({ tiles, meta }, rng);
-  plantBorderWall(oriented.tiles, rng);
-  return oriented;
-}
-
-/** Плотная стена леса по периметру — до горизонта, без обхода и рубки */
-function plantBorderWall(tiles: Tile[], rng: RNG, depth = 6) {
-  for (let y = 0; y < N; y++) {
-    for (let x = 0; x < N; x++) {
-      const d = Math.min(x, y, N - 1 - x, N - 1 - y);
-      if (d >= depth) continue;
-      const t = tiles[idx(x, y)];
-      if (t.obj === 'friend' || t.obj === 'camp' || t.obj === 'shelter') continue;
-      t.border = true;
-      t.kind = 'grass';
-      t.obj = 'tree';
-      t.species = rng.pick(['pine', 'spruce', 'pine', 'oak'] as TreeSpecies[]);
-      t.scale = 1.15 + rng.next() * 0.55 + (depth - d) * 0.06;
-      t.cleared = false;
-      t.foot = false;
-      t.footAxis = null;
-      t.deep = false;
-      t.river = false;
-      t.forest = 0.85;
-      t.photo = false;
-    }
-  }
-}
-
-/** Зеркала/поворот квадратной карты — ещё больше разнообразия расклада */
-function orientWorld(world: WorldData, rng: RNG): WorldData {
-  const mode = rng.int(0, 7);
-  if (mode === 0) return world;
-  const flipX = !!(mode & 1);
-  const flipY = !!(mode & 2);
-  const swap = !!(mode & 4);
-  const map = (x: number, y: number) => {
-    let nx = flipX ? N - 1 - x : x;
-    let ny = flipY ? N - 1 - y : y;
-    if (swap) {
-      const t = nx;
-      nx = ny;
-      ny = t;
-    }
-    return { x: nx, y: ny };
+  const landmark = (dx: number, dy: number, obj: Tile['obj']) => {
+    const t = tiles[idx(camp.x + dx, camp.y + dy)];
+    t.obj = obj;
   };
-  const next: Tile[] = new Array(N * N);
-  for (const t of world.tiles) {
-    const p = map(t.x, t.y);
-    const copy: Tile = { ...t, x: p.x, y: p.y };
-    if (copy.footAxis === 'x' && swap) copy.footAxis = 'y';
-    else if (copy.footAxis === 'y' && swap) copy.footAxis = 'x';
-    next[idx(p.x, p.y)] = copy;
+  landmark(0, 0, 'camp');
+  landmark(-1, 0, 'shelter');
+  landmark(-2, 1, 'frame');
+  landmark(2, 1, 'frame');
+  landmark(-1, 1, 'stump');
+  landmark(1, 1, 'stump');
+  tiles[idx(goal.x, goal.y)].obj = 'friend';
+
+  const flipX = rng.chance(0.5);
+  const flipY = rng.chance(0.5);
+  const swap = rng.chance(0.5);
+  const orient = (x: number, y: number): Point => {
+    const a = flipX ? N - 1 - x : x;
+    const b = flipY ? N - 1 - y : y;
+    return swap ? { x: b, y: a } : { x: a, y: b };
+  };
+  const oriented: Tile[] = new Array(tiles.length);
+  for (const t of tiles) {
+    const p = orient(t.x, t.y);
+    let links = 0;
+    for (const [dx, dy, bit] of trailDirections) {
+      if (!(t.trailLinks & bit)) continue;
+      const next = orient(t.x + dx, t.y + dy);
+      links |= trailDirections.find(([a, b]) => next.x - p.x === a && next.y - p.y === b)![2];
+    }
+    Object.assign(t, p, { trailLinks: links });
+    oriented[idx(p.x, p.y)] = t;
+    if (Math.min(p.x, p.y, N - 1 - p.x, N - 1 - p.y) < BORDER) {
+      dry(t, 'grass');
+      t.border = true;
+      t.obj = 'tree';
+      t.species = rng.pick<TreeSpecies>(['pine', 'spruce', 'pine', 'oak']);
+      t.scale = rng.range(1.3, 1.8);
+      t.forest = 0.85;
+      t.foot = false;
+      t.trailLinks = 0;
+    }
   }
-  const m = world.meta;
-  const start = map(m.start.x, m.start.y);
-  const goal = map(m.goal.x, m.goal.y);
-  const camp = map(m.camp.x, m.camp.y);
-  const campExit = map(m.campExit.x, m.campExit.y);
-  return { tiles: next, meta: { ...m, start, goal, camp, campExit } };
+  const mapPoint = (p: Point) => orient(p.x, p.y);
+  return { tiles: oriented, meta: {
+    seed, layout, size: N, start: mapPoint(start), goal: mapPoint(goal), camp: mapPoint(camp), campExit: mapPoint(campExit),
+  } };
 }
 
-function clamp01(v: number) {
-  return Math.max(0.15, Math.min(0.72, v));
+function reachable(world: WorldData, from: Point, targets: Point[]): boolean {
+  const seen = new Uint8Array(N * N);
+  const pending = new Set(targets.map((t) => idx(t.x, t.y)));
+  const queue = [idx(from.x, from.y)];
+  seen[queue[0]] = 1;
+  for (let i = 0; i < queue.length; i++) {
+    const key = queue[i];
+    pending.delete(key);
+    if (!pending.size) return true;
+    const t = world.tiles[key];
+    for (const [dx, dy] of trailDirections) {
+      const n = getTile(world, t.x + dx, t.y + dy);
+      if (!n || !travelPass(n)) continue;
+      const next = idx(n.x, n.y);
+      if (seen[next]) continue;
+      seen[next] = 1;
+      queue.push(next);
+    }
+  }
+  return false;
 }
 
 export function generateWorld(seed: number, maxAttempts = 40): WorldData {
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    const s = (seed + attempt * 9973) >>> 0;
-    const world = generateOnce(s);
+    const world = generateOnce((seed + attempt * 9973) >>> 0);
     const { start, goal, camp, campExit } = world.meta;
-    const ok =
-      bfsReachable(world.tiles, start, goal) &&
-      bfsReachable(world.tiles, campExit, camp) &&
-      bfsReachable(world.tiles, camp, campExit) &&
-      bfsReachable(world.tiles, start, campExit);
-    if (ok) {
+    if (reachable(world, start, [goal, camp, campExit])) {
       world.meta.seed = seed;
       return world;
     }
   }
-  // Last resort — still return something playable
   return generateOnce(seed);
 }
 
 export function getTile(world: WorldData, x: number, y: number): Tile | null {
-  if (!inBounds(x, y)) return null;
-  return world.tiles[idx(x, y)];
+  return inBounds(x, y) ? world.tiles[idx(x, y)] : null;
 }
 
-/** Можно ли пролезть через дерево без топора (не везде — только тонкие/молодые) */
 export function canSqueezeTree(t: Tile): boolean {
-  if (t.border) return false;
-  if (t.obj !== 'tree' || t.cleared) return false;
-  if (t.species === 'oak') return false;
-  return t.scale <= balance.squeezeTreeMaxScale;
+  return !t.border && t.obj === 'tree' && !t.cleared && t.species !== 'oak' && t.scale <= balance.squeezeTreeMaxScale;
 }
 
 export function travelPass(t: Tile, hasAxe = false, hasRope = false): boolean {
   if (t.border) return false;
-  // Бобровая плотина — только с верёвкой
-  if (t.obj === 'dam') return !!hasRope;
-  // Реки непроходимы без плотины; глубокая вода тоже
+  if (t.obj === 'dam') return hasRope;
   if (t.kind === 'water' && (t.river || t.deep)) return false;
-  if (t.obj === 'log') return !!hasAxe;
-  if (t.obj === 'tree' && !t.cleared) return !!hasAxe || canSqueezeTree(t);
+  if (t.obj === 'log') return hasAxe;
+  if (t.obj === 'tree' && !t.cleared) return hasAxe || canSqueezeTree(t);
   return true;
 }
 
-function placeDam(tiles: Tile[], x: number, y: number) {
-  if (!inBounds(x, y)) return;
-  const t = tiles[idx(x, y)];
-  t.obj = 'dam';
-  t.kind = 'water';
-  t.deep = false;
-  t.river = true;
-  // К плотине — только натоптанная тропинка, не просека
-  for (const [dx, dy] of [
-    [-1, 0],
-    [1, 0],
-    [0, -1],
-    [0, 1],
-    [-2, 0],
-    [2, 0],
-    [0, -2],
-    [0, 2],
-  ] as const) {
-    if (!inBounds(x + dx, y + dy)) continue;
-    const n = tiles[idx(x + dx, y + dy)];
-    if (n.kind === 'road') {
-      n.kind = 'grass';
-      n.foot = true;
-    } else if (n.kind === 'grass' || n.kind === 'swamp') {
-      n.foot = true;
-      if (n.obj === 'tree' || n.obj === 'bush') {
-        n.obj = null;
-        n.species = null;
-      }
-    }
-  }
-}
-
-function nearWaterScore(tiles: Tile[], x: number, y: number): number {
-  let best = 99;
-  for (let dy = -4; dy <= 4; dy++) {
-    for (let dx = -4; dx <= 4; dx++) {
-      if (!inBounds(x + dx, y + dy)) continue;
-      const t = tiles[idx(x + dx, y + dy)];
-      if (t.kind === 'water' || t.river) best = Math.min(best, Math.hypot(dx, dy));
-    }
-  }
-  if (best >= 5) return 0;
-  return 1 - best / 5;
-}
-
-function linePoints(x0: number, y0: number, x1: number, y1: number): { x: number; y: number }[] {
-  const pts: { x: number; y: number }[] = [];
-  let x = x0;
-  let y = y0;
-  while (true) {
-    pts.push({ x, y });
-    if (x === x1 && y === y1) break;
-    if (x !== x1) x += Math.sign(x1 - x);
-    else y += Math.sign(y1 - y);
-  }
-  return pts;
-}
-
-function carveRiver(tiles: Tile[], x0: number, y0: number, x1: number, y1: number, rng: RNG) {
-  const pts = linePoints(x0, y0, x1, y1);
-  const damEvery = rng.int(18, 28);
-  pts.forEach((p, i) => {
-    for (let oy = -1; oy <= 1; oy++) {
-      for (let ox = -1; ox <= (oy === 0 ? 1 : 0); ox++) {
-        const x = p.x + ox;
-        const y = p.y + oy;
-        if (!inBounds(x, y)) continue;
-        const t = tiles[idx(x, y)];
-        if (t.kind === 'road') continue;
-        t.kind = 'water';
-        t.river = true;
-        t.deep = Math.abs(ox) + Math.abs(oy) === 0;
-        if (t.obj !== 'dam') t.obj = null;
-      }
-    }
-    if (i > 0 && i % damEvery === 0) placeDam(tiles, p.x, p.y);
-  });
-  if (pts.length > 6) {
-    const mid = pts[Math.floor(pts.length / 2)];
-    placeDam(tiles, mid.x, mid.y);
-  }
-}
-
 export function axeObstacle(t: Tile | null): boolean {
-  if (!t || t.border) return false;
-  return t.obj === 'log' || t.obj === 'bush' || (t.obj === 'tree' && !t.cleared);
+  return !!t && !t.border && (t.obj === 'log' || t.obj === 'bush' || t.obj === 'fern' || (t.obj === 'tree' && !t.cleared));
 }

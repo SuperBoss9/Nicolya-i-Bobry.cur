@@ -101,12 +101,24 @@ describe('Поход', () => {
     expect(g.tryMove(0, -1)).toBe(false);
   });
 
-  it('boars are kicked with Action, not axe chop', () => {
+  it('axe repels a boar before clearing nearby brush and costs much more than a kick', () => {
     const g = hike();
+    const brush = getTile(g.world, g.x, g.y - 1)!;
+    Object.assign(brush, { obj: 'bush', kind: 'grass', deep: false, river: false });
+    g.heading = { x: 0, y: -1 };
     g.boars.push({ x: g.rx + 1, y: g.ry, vx: 0, vy: 0, life: 5, hostile: true });
+    const start = g.stamina;
+    expect(g.chopAhead()).toBe(true);
+    expect(g.stamina).toBeLessThanOrEqual(start - 20);
+    expect(g.boars[0].hostile).toBe(false);
+    expect(brush.obj).toBe('bush');
+    expect(g.chopping).toBeNull();
+    g.boars.push({ x: g.rx - 1, y: g.ry, vx: 0, vy: 0, life: 5, hostile: true });
+    g.stamina = 10;
     expect(g.chopAhead()).toBe(false);
     expect(g.kickBoar()).toBe(true);
-    expect(g.boars[0].hostile).toBe(false);
+    expect(g.boars[1].hostile).toBe(false);
+    expect(g.stamina).toBe(6);
   });
 
   it.each(['water', 'stamina', 'energy', 'phone'] as const)('irritation from empty %s respects the strict threshold and cooldown', key => {
@@ -122,11 +134,11 @@ describe('Поход', () => {
     expect(g.stats.swears).toBe(1);
   });
 
-  it.each(['log', 'tree', 'bush'] as const)('one explicit action clears %s and moves onto its tile', obj => {
+  it.each(['log', 'tree', 'bush', 'fern'] as const)('one fast axe swing clears %s and moves onto its tile', obj => {
     const g = hike();
     const t = getTile(g.world, g.x, g.y - 1)!;
-    Object.assign(t, { obj, cleared: false, deep: false, kind: 'grass' });
-    if (obj !== 'bush') {
+    Object.assign(t, { obj, cleared: false, deep: false, river: false, kind: 'grass', species: 'oak', scale: 1.3 });
+    if (obj === 'log' || obj === 'tree') {
       for (let i = 0; i < 30; i++) expect(g.tryMove(0, -1)).toBe(false);
       expect(g.stats.stuck).toBe(1);
       expect(g.stamina).toBe(100);
@@ -135,11 +147,24 @@ describe('Поход', () => {
     expect(g.chopping).toBeNull();
     expect(g.chopAhead()).toBe(true);
     expect(g.chopAhead()).toBe(false);
+    expect(g.chopping!.until - performance.now()).toBeLessThan(600);
+    expect(g.stamina).toBeLessThanOrEqual(84);
     g.finishChop();
     expect(t.obj).toBeNull();
     expect([g.x, g.y]).toEqual([t.x, t.y]);
     expect(g.stats.cleared).toBe(1);
     expect(g.stamina).toBeLessThan(100);
+  });
+
+  it('queues the friend’s final line once when Kolya reaches the goal', () => {
+    const g = hike();
+    g.voiceQueue.length = 0;
+    g.x = g.world.meta.goal.x;
+    g.y = g.world.meta.goal.y;
+    g.checkFinish();
+    g.checkFinish();
+    expect(g.done).toBe(true);
+    expect(g.voiceQueue).toEqual(['Ну, Коля, блин, я тут уже полчаса сижу, где ты ходишь?']);
   });
 
   it('loses companions even when another event happened recently, then recovers them with rope', () => {

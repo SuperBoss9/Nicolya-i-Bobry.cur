@@ -31,7 +31,8 @@ let lastMove = 0;
 let pendingSeed = 0;
 let lastClickAt = 0;
 let lastClickTile = { x: -999, y: -999 };
-let lastAxeSound = 0;
+let heardIndigestion = 0;
+let heardCough = 0;
 let lastClearedCount = 0;
 let campOpen = false;
 let round = 0;
@@ -189,6 +190,7 @@ function wrapLog() {
 
 function startGame(hour: number, inv: Inventory, seed: number) {
   audio.unlock();
+  heardIndigestion = heardCough = lastClearedCount = 0;
   pendingSeed = seed;
   game = new GameState(seed, hour, inv);
   wrapLog();
@@ -255,31 +257,33 @@ function frame(now: number) {
     }
   }
 
-  // Step sounds
-  if (!campOpen && (game.anim === 'walk' || game.anim === 'tired')) {
+  if (!mapOpen && !compassOpen && !campOpen && !game.sleeping && !game.done &&
+      Math.hypot(game.x - game.rx, game.y - game.ry) > 0.02 &&
+      (game.anim === 'walk' || game.anim === 'tired' || game.anim === 'splash')) {
     const t = getTile(game.world, game.x, game.y);
-    const kind =
-      t?.kind === 'road'
-        ? 'road'
-        : t?.kind === 'swamp' || game.swampSquelch
-          ? 'swamp'
-          : t?.kind === 'water'
-            ? 'water'
-            : 'grass';
-    audio.step(kind);
+    const surface = t?.obj === 'dam' ? 'trail' : t?.kind === 'grass' && t.foot ? 'trail' : t?.kind ?? 'grass';
+    audio.step(surface, game.running);
   }
-  if (game.anim === 'fart' && now < game.fartUntil) audio.noise('fart');
-  if (game.anim === 'chop' && now - lastAxeSound > 280) {
-    audio.noise('axe');
-    lastAxeSound = now;
+  if (game.fartUntil > now && heardIndigestion !== game.fartUntil) {
+    heardIndigestion = game.fartUntil;
+    audio.effect('fart');
+  }
+  if (game.coughUntil > now && heardCough !== game.coughUntil) {
+    heardCough = game.coughUntil;
+    audio.effect('cough');
+  }
+  if (game.needAxeSfx) {
+    audio.effect(game.needAxeSfx);
+    game.needAxeSfx = null;
+  }
+  if (game.needKickSfx) {
+    game.needKickSfx = false;
+    audio.effect('kick');
   }
   if (game.stats.cleared > lastClearedCount) {
     lastClearedCount = game.stats.cleared;
     const near = getTile(game.world, game.x, game.y);
     if (near) scene.refreshProp(near);
-  }
-  if (game.boars.some((b) => Math.hypot(b.x - game!.rx, b.y - game!.ry) < 9 && game!.inSight(b.x, b.y))) {
-    audio.boarOink();
   }
   if (game.needDogBark) {
     game.needDogBark = false;
@@ -287,7 +291,14 @@ function frame(now: number) {
   }
   if (game.needBoarAttackSfx) {
     game.needBoarAttackSfx = false;
-    audio.boarOink();
+    audio.boarOink(0, true);
+  } else if (!game.done) {
+    let distance = 9;
+    for (const boar of game.boars) {
+      const d = Math.hypot(boar.x - game.rx, boar.y - game.ry);
+      if (d < distance && game.inSight(boar.x, boar.y)) distance = d;
+    }
+    if (distance < 9) audio.boarOink(distance);
   }
   if (game.needBattleSfx) {
     const s = game.needBattleSfx;
@@ -332,10 +343,7 @@ function frame(now: number) {
     tipEl.classList.add('hidden');
   }
 
-  if (game.needTarzanCall) {
-    game.needTarzanCall = false;
-    audio.tarzanYell();
-  }
+  audio.setEnvironment(game.darkness(), game.restFire);
 
   scene.update(game, dt, now);
   scene.render();
@@ -379,11 +387,7 @@ function frame(now: number) {
     }
   }
 
-  // Finish results after voice
-  if (game.done && !game.finalLinePlayed) {
-    game.finalLinePlayed = true;
-    setTimeout(() => showResults(), 4500);
-  }
+  if (game.done && $('results').classList.contains('hidden')) showResults();
 
   updateHUD();
   requestAnimationFrame(frame);
@@ -563,6 +567,7 @@ function showResults() {
   ];
   const body = $('resultsTable').querySelector('tbody')!;
   body.innerHTML = rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('');
+  $('finishLine').textContent = `Человек в Гарсингах · «${phrases.final}»`;
   show($('results'), true);
 }
 
@@ -576,7 +581,7 @@ function act(name: string) {
         break;
       }
       const art = game.takePhoto();
-      audio.noise('photo');
+      audio.effect('photo');
       flashPhoto();
       if (art && scene) {
         const kp = tileToWorld(game.rx, game.ry);
@@ -610,6 +615,7 @@ function act(name: string) {
       break;
     case 'rest':
       if (game.startRest()) {
+        if (game.restFire) audio.effect('ignite');
         show($('restMenu'), true);
         updateRestMenu();
       }
@@ -633,7 +639,7 @@ function act(name: string) {
         show($('sleepFire'), game.restFire);
         $('sleepClock').textContent = game.clock;
         $<HTMLProgressElement>('sleepProgress').value = 0;
-        if (game.restFire) audio.noise('fire');
+        if (game.restFire) audio.effect('ignite');
       }
       break;
     case 'share':
@@ -722,8 +728,7 @@ $('restActions').addEventListener('click', (e) => {
   else if (id === 'stewCold') game.eatStew(false);
   else if (id === 'stewHot') game.eatStew(true);
   else if (id === 'fire') {
-    game.lightFire();
-    audio.noise('fire');
+    if (game.lightFire()) audio.effect('ignite');
   } else if (id === 'mushroom') {
     const tile = game.eatMushroom();
     if (tile && scene) scene.refreshProp(tile);
@@ -763,7 +768,6 @@ $('campActions').addEventListener('click', (e) => {
     round++;
     const hitBoss = (game.bossHp ?? 100) < boss;
     const hitKolya = game.kolyaFightHp < kolya;
-    audio.battle(hitBoss, hitKolya);
     for (const fighter of [hitBoss && 'fighterBoss', hitKolya && 'fighterKolya']) {
       if (fighter) $(fighter).animate(
         [{ transform: 'translateX(-5px)', filter: 'brightness(1.5)' }, { transform: 'translateX(4px)' }, { transform: 'none' }],
@@ -896,9 +900,15 @@ try {
   const raw = localStorage.getItem('pohod-settings');
   if (raw) {
     const s = JSON.parse(raw);
-    if (s.voice != null) {
-      ($('volVoice') as HTMLInputElement).value = s.voice;
-      audio.setVolumes(s);
+    for (const [key, id] of [['voice', 'volVoice'], ['sfx', 'volSfx'], ['amb', 'volAmb']] as const) {
+      if (typeof s[key] !== 'number' || !Number.isFinite(s[key])) continue;
+      const value = Math.min(1, Math.max(0, s[key]));
+      ($<HTMLInputElement>(id)).value = String(value);
+      audio.setVolumes({ [key]: value });
+    }
+    if (s.muted === true) {
+      $<HTMLInputElement>('muteAll').checked = true;
+      audio.setMuted(true);
     }
     if (s.uiScale) {
       ($('uiScale') as HTMLInputElement).value = s.uiScale;
@@ -912,7 +922,7 @@ try {
 window.addEventListener('beforeunload', () => {
   localStorage.setItem(
     'pohod-settings',
-    JSON.stringify({ ...audio.volumes, uiScale: ($('uiScale') as HTMLInputElement).value }),
+    JSON.stringify({ ...audio.volumes, muted: audio.muted, uiScale: ($('uiScale') as HTMLInputElement).value }),
   );
 });
 

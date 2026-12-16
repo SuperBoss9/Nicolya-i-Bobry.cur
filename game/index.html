@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
-    <title>Поход к бобрам</title>
+    <title>Поход к бобрам 1.01</title>
     <link rel="stylesheet" href="/src/styles/main.css" />
   </head>
   <body>
@@ -20,7 +20,7 @@
                 alt="Логотип — Поход к бобрам"
               />
               <div class="setup-brand-text">
-                <p class="eyebrow">Изометрический походный симулятор</p>
+                <p class="eyebrow">Изометрический походный симулятор · 1.01</p>
                 <h1>Поход к бобрам</h1>
                 <p class="lead">
                   Коля идёт к бобровой запруде, где его ждёт человек в берцах «Гарсинг». Лес, завалы, плохой GPS и
@@ -36,8 +36,8 @@
               <ul>
                 <li>WASD / стрелки — движение. Клик по видимой клетке — путь (линия на местности). Повторный клик — стоп. Двойной клик — бег.</li>
                 <li>M — карта, K — компас, T — фонарь, R — привал, B — палатка, F — фото, E — действие, I — рюкзак.</li>
-                <li>X — рубить завалы. Кабана — Действием (E), ночью ещё вспышкой (F).</li>
-                <li>Чащу без топора можно продираться медленно; толстые деревья и брёвна — только топором или в обход.</li>
+                <li>X — быстро прорубить чащу или отогнать кабана топором. Оба действия сильно утомляют.</li>
+                <li>Без топора от кабана можно отбиться Действием (E), ночью помогает вспышка (F).</li>
                 <li>Поесть / Выпить — на ходу. Тушёнка и костёр — только на привале.</li>
                 <li>Неизвестные грибы в реальности есть опасно. Здесь — игровая механика.</li>
                 <li>Север — «↑ Чисмена», юг — «↓ Лесодолгоурково».</li>
@@ -137,7 +137,7 @@
         <div class="toolbar">
           <button type="button" data-act="photo" data-need="phone" title="F">Фото <kbd>F</kbd></button>
           <button type="button" data-act="interact" title="E">Действие <kbd>E</kbd></button>
-          <button type="button" data-act="chop" data-need="axe" title="Срубить препятствие перед Колей и пройти">Рубить <kbd>X</kbd></button>
+          <button type="button" data-act="chop" data-need="axe" title="Отогнать близкого кабана или прорубить чащу. Требует выносливости">Топор <kbd>X</kbd></button>
           <button type="button" class="act-supply" data-act="eat" title="Поесть на ходу — сникерс/орехи (G)">Поесть <kbd>G</kbd></button>
           <button type="button" class="act-supply" data-act="drink" title="Выпить воду (H)">Выпить <kbd>H</kbd></button>
           <button type="button" data-act="rest" title="R">Привал <kbd>R</kbd></button>
@@ -181,7 +181,7 @@
               <span id="mapInfo" class="muted"></span>
             </div>
             <canvas id="mapCanvas"></canvas>
-            <p class="map-hint">Колесо — масштаб · клик по просеке — план маршрута · лес/реки на карте</p>
+            <p class="map-hint">Колесо — масштаб · клик по просеке — план маршрута · охра — тропы · серо-бирюзовый — болота</p>
           </div>
         </div>
 
@@ -256,6 +256,7 @@
         <div id="results" class="overlay hidden">
           <div class="modal-card results-card">
             <h2>Цель похода достигнута</h2>
+            <p id="finishLine"></p>
             <p class="lead">Никакого практического результата не получено.</p>
             <div class="results-heroes">
               <img src="/images/garsing-finish.webp" alt="Коля и человек в Гарсингах" />

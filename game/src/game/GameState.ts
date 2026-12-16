@@ -38,6 +38,7 @@ export interface Boar {
   life: number;
   /** Атакующий кабан (на одинокого Колю) */
   hostile?: boolean;
+  retreating?: boolean;
 }
 
 export interface LogEntry {
@@ -139,23 +140,17 @@ export class GameState {
   kolyaFightHp = 100;
   campTradeDone = false;
   done = false;
-  finalLinePlayed = false;
   /** Травма 0..100 — замедляет и жрёт силы, лечится аптечкой */
   injury = 0;
   /** Натянутая верёвка через воду: клетки переправы до берега */
   ropeBridge: { cells: { x: number; y: number }[]; ax: number; ay: number; bx: number; by: number } | null =
     null;
-  /** Слэп по болоту вместо повторных реплик */
-  swampSquelch = false;
   private swampSpoken = false;
   private lastStuckLogAt = -Infinity;
   private lastSwearAt = -Infinity;
   private lastVoiceKey = '';
-  private lastVoiceAt = -Infinity;
   private forestSteps = 0;
   private aloneBoarCheckAt = 0;
-  /** Отпинывание кабана (Действие), не топор */
-  private kickDefendUntil = 0;
   raining = false;
   private rainEndsAt = 0;
   private rainDayUsed = 0;
@@ -163,9 +158,10 @@ export class GameState {
   /** Собака гонит кабана — для визуала */
   dogChase: { x: number; y: number; until: number } | null = null;
   needBattleSfx: { hitBoss: boolean; hitKolya: boolean } | null = null;
+  needAxeSfx: 'axe-brush' | 'axe-wood' | 'axe-defend' | null = null;
+  needKickSfx = false;
   needDogBark = false;
   needBoarAttackSfx = false;
-  needTarzanCall = false;
   /** После ухода из лагеря не открывать диалог, пока не отойдёшь */
   campDismissed = false;
 
@@ -200,7 +196,7 @@ export class GameState {
   running = false;
   lastLogText = '';
   lastLogAt = 0;
-  chopping: { x: number; y: number; until: number; cost: number; mins: number } | null = null;
+  chopping: { x: number; y: number; until: number; mins: number } | null = null;
   /** Trail of recent positions for companion follow */
   followTrail: { x: number; y: number }[] = [];
 
@@ -441,14 +437,8 @@ export class GameState {
   }
 
   private enqueueVoice(line: string) {
-    const now = performance.now();
-    // Никогда не повторять ту же реплику подряд
-    if (line === this.lastVoiceKey) return;
-    if (this.voiceQueue.length && this.voiceQueue[this.voiceQueue.length - 1] === line) return;
     if (this.voiceQueue.includes(line)) return;
-    if (now - this.lastVoiceAt < 6000 && line === this.lastVoiceKey) return;
     this.lastVoiceKey = line;
-    this.lastVoiceAt = now;
     this.voiceQueue.push(line);
   }
 
@@ -646,11 +636,11 @@ export class GameState {
         this.lastStuckLogAt = now;
         this.stats.stuck++;
         if (t.obj === 'tree' && !canSqueezeTree(t)) {
-          this.log(this.inv.axe ? 'Толстое дерево. «Рубить» (X) или обойти.' : 'Толстое дерево — не пролезть. Обойти.');
+          this.log(this.inv.axe ? 'Толстое дерево. «Топор» (X) или обход.' : 'Толстое дерево — не пролезть. Обойти.', true, 'Застрял, блин!');
         } else if (t.obj === 'log') {
-          this.log(this.inv.axe ? 'Завал. Нажмите «Рубить» (X).' : 'Завал. Нужен топор или обход.');
+          this.log(this.inv.axe ? 'Завал. Нажмите «Топор» (X).' : 'Завал. Нужен топор или обход.', true, 'Застрял, блин!');
         } else {
-          this.log(this.inv.axe ? 'Путь закрыт. Нажмите «Рубить» (X).' : 'Путь закрыт. Надо обойти.');
+          this.log(this.inv.axe ? 'Путь закрыт. Нажмите «Топор» (X).' : 'Путь закрыт. Надо обойти.', true, 'Застрял, блин!');
         }
       }
       this.running = false;
@@ -725,7 +715,6 @@ export class GameState {
     const wetTerrain =
       t.kind === 'swamp' || (t.kind === 'water' && t.obj !== 'dam');
     if (wetTerrain) {
-      this.swampSquelch = true;
       if (t.kind === 'swamp') {
         this.wet = clamp(this.wet + (this.inv.shoe2 ? 5 : 10), 0, 100);
         if (!this.swampSpoken) {
@@ -734,7 +723,6 @@ export class GameState {
           this.log(`Коля: «${line}»`, true, line);
         }
       } else if (this.isRopeCell(this.x, this.y)) {
-        this.swampSquelch = false;
       } else {
         this.wet = clamp(this.wet + (this.inv.shoe2 ? 8 : this.inv.jacket ? 14 : 22), 0, 100);
         this.stats.falls++;
@@ -752,10 +740,7 @@ export class GameState {
         const stillOn = this.party.some((p) => this.isRopeCell(Math.round(p.x), Math.round(p.y)));
         if (!stillOn) this.ropeBridge = null;
       }
-      if (this.swampSpoken || this.swampSquelch) {
-        this.swampSpoken = false;
-        this.swampSquelch = false;
-      }
+      this.swampSpoken = false;
     }
 
     this.trail.push({ x: this.x, y: this.y });
@@ -776,43 +761,34 @@ export class GameState {
     }
   }
 
-  flashDefendUntil = 0;
-
-  /** Кабан на одинокого Колю: 1/16; отбиться Действием или вспышкой ночью */
+  /** Кабан на одинокого Колю: 1/16; отбиться топором, пинком или ночной вспышкой. */
   private maybeAloneBoarAttack() {
     if (this.party.length > 0 || this.done || this.restOpen || this.sleeping) return;
     if (this.stats.steps - this.aloneBoarCheckAt < 12) return;
     this.aloneBoarCheckAt = this.stats.steps;
     if (!this.rng.chance(balance.boarAttackChance)) return;
     const ang = this.rng.range(0, Math.PI * 2);
-    this.boars.push({
+    const attacker: Boar = {
       x: this.rx + Math.cos(ang) * 2.2,
       y: this.ry + Math.sin(ang) * 2.2,
       vx: Math.cos(ang + Math.PI) * 1.8,
       vy: Math.sin(ang + Math.PI) * 1.8,
       life: 8,
       hostile: true,
-    });
+    };
+    this.boars.push(attacker);
     this.stats.boarCount++;
     this.needBoarAttackSfx = true;
     this.swear(phrases.boarAttack);
-    if (this.darkness() > 0.45 && this.phone > 0) {
-      this.log('Кабан бросился! «Действие» (E) — отпинать, или вспышка (F).');
-    } else {
-      this.log('Кабан бросился! «Действие» (E) — отпинать.');
-    }
-    const stamp = performance.now();
-    window.setTimeout(() => {
-      if (this.done) return;
-      if (this.kickDefendUntil > stamp || this.flashDefendUntil > stamp) {
-        this.log(this.flashDefendUntil > stamp ? 'Вспышка ослепила кабана!' : 'Отпинался от кабана!');
-        this.boars = this.boars.filter((b) => !b.hostile);
-        return;
-      }
+    const defend = this.inv.axe ? '«Топор» (X) или «Действие» (E)' : '«Действие» (E)';
+    const flash = this.darkness() >= 0.4 && this.phone > 0 ? ', вспышка (F)' : '';
+    this.log(`Кабан бросился! ${defend}${flash}.`);
+    setTimeout(() => {
+      if (this.done || !attacker.hostile || !this.boars.includes(attacker)) return;
       const bite = this.stamina * balance.boarAttackStaminaFrac;
       this.stamina = Math.max(0, this.stamina - bite);
       this.injury = clamp(this.injury + 10, 0, 100);
-      this.boars = this.boars.filter((b) => !b.hostile);
+      this.boars = this.boars.filter((b) => b !== attacker);
       this.log(`Кабан отъел силы (−${Math.round(bite)}).`);
     }, 1200);
   }
@@ -821,30 +797,43 @@ export class GameState {
   scareBoarsWithFlash(): number {
     if (this.darkness() < 0.4 || this.phone <= 0) return 0;
     const before = this.boars.length;
-    this.boars = this.boars.filter((b) => {
-      if (Math.hypot(b.x - this.rx, b.y - this.ry) < 7) {
-        if (b.hostile) this.flashDefendUntil = performance.now() + 1600;
-        return false;
-      }
-      return true;
-    });
+    this.boars = this.boars.filter((b) => Math.hypot(b.x - this.rx, b.y - this.ry) >= 7);
     const n = before - this.boars.length;
     if (n) this.log(`Вспышка! Кабаны шарахнулись (${n}).`);
     return n;
   }
 
-  /** Отпинывание кабана — Действие (E), не топор */
+  private nearbyBoar(radius: number): Boar | undefined {
+    let nearest: Boar | undefined;
+    let bestDistance = radius;
+    for (const b of this.boars) {
+      if (b.retreating) continue;
+      const d = Math.hypot(b.x - this.rx, b.y - this.ry);
+      if (d >= radius || (nearest?.hostile && !b.hostile)) continue;
+      if (b.hostile === nearest?.hostile && d >= bestDistance) continue;
+      nearest = b;
+      bestDistance = d;
+    }
+    return nearest;
+  }
+
+  private repelBoar(boar: Boar, speed: number) {
+    const dx = boar.x - this.rx;
+    const dy = boar.y - this.ry;
+    const length = Math.hypot(dx, dy);
+    boar.hostile = false;
+    boar.retreating = true;
+    boar.vx = (length ? dx / length : this.heading.x) * speed;
+    boar.vy = (length ? dy / length : this.heading.y) * speed;
+    boar.life = Math.min(boar.life, 1.1);
+  }
+
   kickBoar(): boolean {
     if (this.restOpen || this.sleeping || this.done) return false;
-    const nearHostile = this.boars.find(
-      (b) => Math.hypot(b.x - this.rx, b.y - this.ry) < 3.4,
-    );
-    if (!nearHostile) return false;
-    this.kickDefendUntil = performance.now() + 1800;
-    nearHostile.hostile = false;
-    nearHostile.vx = (nearHostile.x - this.rx) * 3.8;
-    nearHostile.vy = (nearHostile.y - this.ry) * 3.8;
-    nearHostile.life = Math.min(nearHostile.life, 1.1);
+    const boar = this.nearbyBoar(3.4);
+    if (!boar) return false;
+    this.repelBoar(boar, 4);
+    this.needKickSfx = true;
     this.anim = 'chop';
     this.animUntil = performance.now() + 420;
     this.stamina = Math.max(0, this.stamina - 4);
@@ -852,33 +841,30 @@ export class GameState {
     return true;
   }
 
-  /** Топором — только отшить зомби-походника, не кабанов */
-  defendStrike(): boolean {
+  chopAhead(): boolean {
     if (!this.inv.axe || this.restOpen || this.sleeping || this.done) return false;
-    const nearZombie = this.party.find(
-      (p) => p.zombie && Math.hypot(p.rx - this.rx, p.ry - this.ry) < 1.8,
-    );
-    if (nearZombie) {
-      this.party = this.party.filter((p) => p.id !== nearZombie.id);
-      this.lost.push(nearZombie);
-      nearZombie.x = this.x + this.rng.int(-3, 3);
-      nearZombie.y = this.y + this.rng.int(-3, 3);
-      nearZombie.rx = nearZombie.x;
-      nearZombie.ry = nearZombie.y;
+    const boar = this.nearbyBoar(3.4);
+    if (boar) {
+      const cost = balance.axeDefendStamina;
+      if (this.stamina < cost) {
+        this.log('Не хватает сил для взмаха топором. Попробуйте «Действие» (E).');
+        return false;
+      }
+      this.repelBoar(boar, 6);
+      this.stamina -= cost;
+      this.path = [];
+      this.running = false;
+      this.needAxeSfx = 'axe-defend';
       this.anim = 'chop';
-      this.animUntil = performance.now() + 500;
-      this.log('Отшил зомби-походника топориком. Он отвалил в чащу.');
+      this.chopUntil = Math.max(this.chopUntil, performance.now() + 420);
+      this.animUntil = this.chopUntil;
+      this.log(`Коля отогнал кабана топором. −${cost} выносливости.`);
       return true;
     }
-    return false;
-  }
-
-  chopAhead(): boolean {
-    if (!this.inv.axe || this.chopping || this.restOpen || this.sleeping || this.done) return false;
-    if (this.defendStrike()) return true;
-    // Сначала цель прямо перед Колей, затем ближайшая по углу в соседних клетках.
+    if (this.chopping || performance.now() < this.chopUntil) return false;
+    // Выбираем препятствие в направлении взгляда среди соседних клеток.
     let target: Tile | null = null;
-    let best = -Infinity;
+    let best = 0;
     for (let dy = -1; dy <= 1; dy++) {
       for (let dx = -1; dx <= 1; dx++) {
         if (!dx && !dy) continue;
@@ -908,17 +894,15 @@ export class GameState {
     const t = target;
     let cost = balance.chopBushStamina;
     let mins = 1;
-    let duration = 1100;
+    let duration = 290;
     if (t.obj === 'tree') {
       cost = balance.chopTreeStamina;
       mins = balance.chopTreeMinutes;
-      duration = 2800;
+      duration = 440;
     } else if (t.obj === 'log') {
       cost = balance.chopLogStamina;
       mins = balance.chopLogMinutes;
-      duration = 3600;
-    } else if (t.obj === 'bush') {
-      duration = 900;
+      duration = 560;
     }
     if (this.stamina < cost) {
       this.log('Не хватает сил рубить.');
@@ -926,26 +910,25 @@ export class GameState {
     }
     this.path = [];
     this.running = false;
+    this.stamina -= cost;
     this.heading = { x: t.x - this.x, y: t.y - this.y };
     this.anim = 'chop';
     this.chopUntil = performance.now() + duration;
     this.animUntil = this.chopUntil;
-    this.chopping = { x: t.x, y: t.y, until: this.chopUntil, cost, mins };
-    this.log('Коля рубит...');
+    this.chopping = { x: t.x, y: t.y, until: this.chopUntil, mins };
+    this.needAxeSfx = t.obj === 'bush' || t.obj === 'fern' ? 'axe-brush' : 'axe-wood';
     return true;
   }
 
   finishChop() {
     if (!this.chopping) return;
-    const { x, y, cost, mins } = this.chopping;
+    const { x, y, mins } = this.chopping;
     this.chopping = null;
     const t = getTile(this.world, x, y);
     if (!t) return;
-    this.stamina = Math.max(0, this.stamina - cost);
     this.minutes += mins;
     t.obj = null;
     t.cleared = true;
-    t.foot = true;
     t.species = null;
     this.stats.cleared++;
     this.log('Коля: «Рубим. Путь свободен.»', true, 'Рубим. Путь свободен.');
@@ -967,7 +950,7 @@ export class GameState {
     if (this.inv.axe && axeObstacle(tile) && Math.max(Math.abs(tx - this.x), Math.abs(ty - this.y)) === 1) {
       this.heading = { x: tx - this.x, y: ty - this.y };
       this.reveal();
-      this.log('Цель выбрана. Нажмите «Рубить» (X).');
+      this.log('Цель выбрана. Нажмите «Топор» (X).');
       return 'stopped';
     }
     const path = findPath(
@@ -976,7 +959,7 @@ export class GameState {
       { x: tx, y: ty },
       {
         local: true,
-        hasAxe: !!this.inv.axe,
+        hasAxe: false,
         hasRope: !!this.inv.rope,
         ropePass: (x, y) => this.isRopeCell(x, y),
       },
@@ -1245,7 +1228,6 @@ export class GameState {
   /** Клич: потеряшки и зомби в радиусе 10 клеток идут к Коле */
   callOut(): boolean {
     if (this.done || this.sleeping || this.restOpen) return false;
-    this.needTarzanCall = true;
     this.log('Коля: «Ааааа-уууууу!»', true, phrases.call);
     const r = balance.callRadius;
     let any = false;
@@ -1494,9 +1476,9 @@ export class GameState {
       this.log('Днём костёр не обязателен, но ладно...');
     }
     this.restFire = true;
-    this.coughUntil = performance.now() + 2000;
     this.log('Коля: «Огонь есть. Уже лучше.»', true, 'Огонь есть. Уже лучше.');
     if (this.rng.chance(0.5)) {
+      this.coughUntil = performance.now() + 2000;
       this.log('Коля: «Тьфу, дым в глаза!»', true, 'Тьфу, дым в глаза!');
       this.anim = 'cough';
     }
@@ -1770,11 +1752,7 @@ export class GameState {
     this.done = true;
     this.path = [];
     this.restOpen = false;
-    this.log(
-      'Коля: «Ну, Коля, блин...» — нет, это говорит человек в Гарсингах.',
-    );
-    this.voiceQueue.push('Ну, Коля, блин, я тут уже полчаса сижу, где ты ходишь?');
-    this.finalLinePlayed = false;
+    this.log(`Человек в Гарсингах: «${phrases.final}»`, true, phrases.final);
   }
 
   interact(): string | null {
@@ -1807,7 +1785,7 @@ export class GameState {
       this.path = [];
       this.running = false;
       this.campDone = false;
-      this.log('Главарь: «Это моё место, давай, уходи отсюда!»', true, 'Это моё место, давай, уходи отсюда!');
+      this.log('Главарь: «Это моё место, давай, уходи отсюда!»');
       this.bossHp = 100;
       this.kolyaFightHp = clamp(55 + this.stamina * 0.35 - this.injury * 0.2, 35, 100);
     }

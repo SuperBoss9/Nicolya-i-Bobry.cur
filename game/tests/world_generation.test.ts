@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { generateWorld, getTile, travelPass } from '../src/world/WorldGenerator';
+import { trailDirections } from '../src/world/types';
+import { findPath } from '../src/world/Pathfinding';
 import balance from '../config/balance.json';
 
 function reachable(
@@ -45,9 +47,11 @@ describe('world generation', () => {
 
   it('keeps start→goal and camp entry/exit walkable without axe for 30 seeds', () => {
     let ok = 0;
+    const layouts = new Set<string>();
     for (let seed = 1000; seed < 1030; seed++) {
       const w = generateWorld(seed);
       const { start, goal, camp, campExit } = w.meta;
+      layouts.add(w.meta.layout);
       const pass =
         reachable(w.tiles, start, goal) &&
         reachable(w.tiles, campExit, camp) &&
@@ -55,7 +59,28 @@ describe('world generation', () => {
       if (pass) ok++;
       expect(getTile(w, camp.x, camp.y)?.obj).toBe('camp');
       expect(getTile(w, goal.x, goal.y)?.obj).toBe('friend');
+      expect(findPath(w, start, goal, { planner: true }).length).toBeGreaterThan(0);
     }
     expect(ok).toBe(30);
+    expect(layouts.size).toBe(4);
+  });
+
+  it('keeps trail bends connected after map rotations and reflections', () => {
+    for (const seed of [42, 170, 901, 1207]) {
+      const { tiles } = generateWorld(seed);
+      const trails = tiles.filter((t) => t.foot);
+      let bends = 0;
+      let broken = 0;
+      for (const t of trails) {
+        if ((t.trailLinks & 3) && (t.trailLinks & 12)) bends++;
+        for (const [dx, dy, bit, opposite] of trailDirections) {
+          if (!(t.trailLinks & bit)) continue;
+          const next = tiles[(t.y + dy) * balance.mapSize + t.x + dx];
+          if (!(next?.trailLinks & opposite)) broken++;
+        }
+      }
+      expect(bends).toBeGreaterThan(20);
+      expect(broken).toBe(0);
+    }
   });
 });

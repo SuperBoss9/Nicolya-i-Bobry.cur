@@ -4,6 +4,7 @@ import { createCharacter, createBoar, createDog, type CharacterHandle } from './
 import type { GameState } from '../game/GameState';
 import type { Tile, WorldData } from '../world/types';
 import { getTile } from '../world/WorldGenerator';
+import { addTerrainDetails } from './TerrainDetails';
 import balance from '../../config/balance.json';
 
 const CELL = 1.4;
@@ -133,7 +134,6 @@ export class ForestScene {
   camOffset = new THREE.Vector3(18, 22, 18);
   ropeMesh: THREE.Object3D | null = null;
   barkFx: THREE.Sprite | null = null;
-  footMesh: THREE.InstancedMesh | null = null;
   waterTime = 0;
   waterMeshes: THREE.Mesh[] = [];
   crownFade: { mesh: THREE.Object3D; base: number }[] = [];
@@ -377,27 +377,6 @@ export class ForestScene {
     this.built = true;
     this.buildHorizonForest(world);
 
-    const N = world.meta.size;
-    // Chunked ground — merge by type in strips for performance
-    const geo = new THREE.PlaneGeometry(CELL * 0.98, CELL * 0.98);
-    geo.rotateX(-Math.PI / 2);
-
-    for (let y = 0; y < N; y++) {
-      for (let x = 0; x < N; x++) {
-        const t = world.tiles[y * N + x];
-        const pos = tileToWorld(x, y);
-        let mat = mats.grass;
-        if (t.kind === 'road') mat = t.v > 0.5 ? mats.roadMud : mats.road;
-        else if (t.kind === 'water') mat = mats.water;
-        else if (t.foot) mat = mats.foot;
-        else if (t.v > 0.6) mat = mats.grassDark;
-
-        // Only create ground for all tiles — use instancing batches would be better;
-        // for 144^2 we use a single heightmap-like approach: skip distant until needed.
-        // Build all ground as merged isn't trivial; use InstancedMesh per type.
-      }
-    }
-
     this.buildInstancedTerrain(world);
     this.buildProps(world);
 
@@ -419,7 +398,6 @@ export class ForestScene {
       roadMud: { mat: mats.roadMud, positions: [] },
       water: { mat: mats.water, positions: [] },
       river: { mat: mats.river, positions: [] },
-      foot: { mat: mats.foot, positions: [] },
     };
 
     for (let y = 0; y < N; y++) {
@@ -430,7 +408,6 @@ export class ForestScene {
         if (t.kind === 'road') key = t.v > 0.55 ? 'roadMud' : 'road';
         else if (t.kind === 'water') key = t.river ? 'river' : 'water';
         else if (t.kind === 'swamp') key = t.v > 0.4 ? 'swampDark' : 'swamp';
-        else if (t.foot) key = 'foot';
         else if (t.v > 0.62) key = 'grassDark';
         kinds[key].positions.push(pos);
       }
@@ -439,56 +416,23 @@ export class ForestScene {
     const plane = new THREE.PlaneGeometry(CELL * 1.02, CELL * 1.02);
     plane.rotateX(-Math.PI / 2);
 
-    this.footMesh = null;
     for (const { mat, positions } of Object.values(kinds)) {
       if (!positions.length) continue;
       const mesh = new THREE.InstancedMesh(plane, mat, positions.length);
       mesh.receiveShadow = true;
       const dummy = new THREE.Object3D();
-      const isFoot = mat === mats.foot;
       positions.forEach((p, i) => {
         dummy.position.copy(p);
         if (mat === mats.water || mat === mats.river) dummy.position.y = -0.05;
-        else if (isFoot) {
-          dummy.position.y = 0.04;
-          dummy.scale.set(0.72, 1, 0.72);
-        } else {
-          dummy.position.y = 0;
-          dummy.scale.set(1, 1, 1);
-        }
         dummy.updateMatrix();
         mesh.setMatrixAt(i, dummy.matrix);
       });
       mesh.instanceMatrix.needsUpdate = true;
       this.terrainGroup.add(mesh);
       if (mat === mats.water || mat === mats.river) this.waterMeshes.push(mesh as unknown as THREE.Mesh);
-      if (isFoot) this.footMesh = mesh;
     }
 
-    // Кочки на болоте
-    const hummockGeo = new THREE.SphereGeometry(0.22, 6, 4);
-    const hummocks: THREE.Vector3[] = [];
-    for (let y = 0; y < N; y++) {
-      for (let x = 0; x < N; x++) {
-        const t = world.tiles[y * N + x];
-        if (t.kind !== 'swamp') continue;
-        if ((x * 17 + y * 31 + world.meta.seed) % 5 !== 0) continue;
-        const pos = tileToWorld(x, y);
-        hummocks.push(pos);
-      }
-    }
-    if (hummocks.length) {
-      const mesh = new THREE.InstancedMesh(hummockGeo, mats.swampMoss, hummocks.length);
-      const dummy = new THREE.Object3D();
-      hummocks.forEach((p, i) => {
-        dummy.position.set(p.x + ((i * 13) % 7) * 0.04 - 0.12, 0.08, p.z + ((i * 7) % 5) * 0.05 - 0.1);
-        dummy.scale.set(1.1 + (i % 3) * 0.15, 0.55, 1.1);
-        dummy.updateMatrix();
-        mesh.setMatrixAt(i, dummy.matrix);
-      });
-      mesh.instanceMatrix.needsUpdate = true;
-      this.terrainGroup.add(mesh);
-    }
+    addTerrainDetails(this.terrainGroup, world, CELL);
   }
 
   private treeInstances: {
@@ -958,12 +902,6 @@ export class ForestScene {
 
     // Lighting day/night
     const dark = g.darkness();
-    // Тропинки днём заметны, ночью почти пропадают
-    if (this.footMesh) {
-      const mat = this.footMesh.material as THREE.MeshStandardMaterial;
-      mat.opacity = Math.max(0.12, 1 - dark * 0.92);
-      mat.transparent = true;
-    }
     const dayColor = new THREE.Color(0x87a0c0);
     const nightColor = new THREE.Color(0x030610);
     const fogColor = dayColor.clone().lerp(nightColor, dark);
