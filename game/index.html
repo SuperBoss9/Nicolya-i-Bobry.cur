@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+    <title>Поход к бобрам</title>
+    <link rel="stylesheet" href="/src/styles/main.css" />
+  </head>
+  <body>
+    <div id="app">
+      <section id="setup" class="screen">
+        <div class="setup-inner">
+          <header class="setup-hero">
+            <div class="setup-brand">
+              <img
+                class="setup-logo"
+                src="/images/logo.jpg"
+                width="160"
+                height="160"
+                alt="Логотип — Поход к бобрам"
+              />
+              <div class="setup-brand-text">
+                <p class="eyebrow">Изометрический походный симулятор</p>
+                <h1>Поход к бобрам</h1>
+                <p class="lead">
+                  Коля идёт к бобровой запруде, где его ждёт человек в берцах «Гарсинг». Лес, завалы, плохой GPS и
+                  ограниченные припасы превратят прогулку в экспедицию. Цель одна — дойти.
+                </p>
+              </div>
+            </div>
+          </header>
+
+          <div class="setup-grid">
+            <div class="island island-rules">
+              <h2>Правила и управление</h2>
+              <ul>
+                <li>WASD / стрелки — движение. Клик по видимой клетке — путь (линия на местности). Повторный клик — стоп. Двойной клик — бег.</li>
+                <li>M — карта, K — компас, T — фонарь, R — привал, B — палатка, F — фото, E — действие, I — рюкзак.</li>
+                <li>X — рубить завалы. Кабана — Действием (E), ночью ещё вспышкой (F).</li>
+                <li>Чащу без топора можно продираться медленно; толстые деревья и брёвна — только топором или в обход.</li>
+                <li>Поесть / Выпить — на ходу. Тушёнка и костёр — только на привале.</li>
+                <li>Неизвестные грибы в реальности есть опасно. Здесь — игровая механика.</li>
+                <li>Север — «↑ Чисмена», юг — «↓ Лесодолгоурково».</li>
+              </ul>
+              <label class="field">
+                Время старта
+                <select id="startHour">
+                  <option value="6">06:00</option>
+                  <option value="9" selected>09:00</option>
+                  <option value="12">12:00</option>
+                  <option value="16">16:00</option>
+                  <option value="19">19:00</option>
+                  <option value="22">22:00</option>
+                  <option value="0">00:00</option>
+                </select>
+              </label>
+              <label class="field">
+                Карта (пусто = случайная)
+                <input id="seedInput" type="text" placeholder="например 42" />
+              </label>
+              <div class="preset-row">
+                <button type="button" id="presetAll" class="ghost preset-btn">Взять всё на всякий случай</button>
+                <button type="button" id="presetLight" class="ghost preset-btn">Да тут недалеко, нахрен надо</button>
+              </div>
+              <div class="pack-stats">
+                <div>Масса рюкзака: <b id="packWeight">0</b></div>
+                <div>Калории припасов: <b id="packCal">0</b></div>
+                <div id="packNote" class="muted"></div>
+              </div>
+              <button type="button" id="startBtn" class="primary">Выйти в поход</button>
+            </div>
+            <div class="equipment-islands" id="equipment"></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="game" class="screen hidden">
+        <canvas id="view"></canvas>
+        <div id="photoFlash" class="photo-flash" aria-hidden="true"></div>
+        <div id="rainOverlay" class="rain-overlay hidden" aria-hidden="true"></div>
+
+        <aside class="trip-clock" aria-label="Время похода">
+          <b id="hudTime">09:00</b><span>День <b id="hudDay">1</b></span>
+          <span id="hudRain" class="hud-rain hidden">Дождь</span>
+          <div id="partyTip" class="party-tip hidden" aria-live="polite"></div>
+        </aside>
+        <div class="nav-compass hidden" id="navCompass" aria-hidden="true">
+          <div class="nav-arrow" id="hudRouteArrow">
+            <i class="nav-arrow-shaft"></i>
+            <i class="nav-arrow-head"></i>
+          </div>
+        </div>
+        <div class="view-rotate" aria-label="Поворот поля">
+          <button type="button" id="camLeft" class="cam-btn" title="Повернуть влево">◀</button>
+          <button type="button" id="camReset" class="cam-btn cam-reset" title="Сбросить вид">◎</button>
+          <button type="button" id="camRight" class="cam-btn" title="Повернуть вправо">▶</button>
+        </div>
+        <aside id="hud" class="hud">
+          <div class="hud-top">
+            <div class="hud-meta">
+              <span>Вес <b id="hudWeight">0 кг</b></span>
+              <span>Спутн. <b id="hudParty">3</b></span>
+              <span>км <b id="hudKm">0</b></span>
+              <span>Баллы <b id="hudPoints">0</b></span>
+              <span>Вид. <b id="hudVis">—</b></span>
+            </div>
+            <div class="bars">
+              <div class="bar" data-bar="energy"><span>Энергия</span><div class="track"><i id="barEnergy"></i></div><b id="hudEnergy">850</b></div>
+              <div class="bar" data-bar="stamina"><span>Силы</span><div class="track"><i id="barStamina"></i></div><b id="hudStamina">100%</b></div>
+              <div class="bar" data-bar="water"><span>Вода</span><div class="track"><i id="barWater"></i></div><b id="hudWater">100%</b></div>
+              <div class="bar" data-bar="wet"><span>Влажность</span><div class="track"><i id="barWet"></i></div><b id="hudWet">0%</b></div>
+              <div class="bar" data-bar="rage"><span>Раздражение</span><div class="track"><i id="barRage"></i></div><b id="hudRage">0%</b></div>
+              <div class="bar" data-bar="sanity"><span>Рассудок</span><div class="track"><i id="barSanity"></i></div><b id="hudSanity">100%</b></div>
+              <div class="bar" data-bar="phone"><span>Телефон</span><div class="track"><i id="barPhone"></i></div><b id="hudPhone">100%</b></div>
+            </div>
+          </div>
+          <div class="hud-supplies" id="hudSupplies"></div>
+          <div class="hud-stats" id="hudStats">
+            <h3>Статистика похода</h3>
+            <div class="stats-grid">
+              <div><span>Шаги</span><b id="statSteps">0</b></div>
+              <div><span>Пройдено</span><b id="statKm">0.00 км</b></div>
+              <div><span>Калории</span><b id="statBurn">0</b></div>
+              <div><span>Бобробаллы</span><b id="statPoints">0</b></div>
+              <div><span>Спутники</span><b id="statParty">3 чел.</b></div>
+              <div><span>Видимость</span><b id="statVis">—</b></div>
+            </div>
+          </div>
+          <div class="journal-wrap">
+            <h3>Полевой журнал</h3>
+            <div id="journal" class="journal"></div>
+          </div>
+        </aside>
+
+        <div id="toast" class="toast"></div>
+
+        <div class="toolbar">
+          <button type="button" data-act="photo" data-need="phone" title="F">Фото <kbd>F</kbd></button>
+          <button type="button" data-act="interact" title="E">Действие <kbd>E</kbd></button>
+          <button type="button" data-act="chop" data-need="axe" title="Срубить препятствие перед Колей и пройти">Рубить <kbd>X</kbd></button>
+          <button type="button" class="act-supply" data-act="eat" title="Поесть на ходу — сникерс/орехи (G)">Поесть <kbd>G</kbd></button>
+          <button type="button" class="act-supply" data-act="drink" title="Выпить воду (H)">Выпить <kbd>H</kbd></button>
+          <button type="button" data-act="rest" title="R">Привал <kbd>R</kbd></button>
+          <button type="button" data-act="camp" data-need="tent" title="B">Лагерь <kbd>B</kbd></button>
+          <button type="button" data-act="share" title="Припасы спутников">Припасы</button>
+          <button type="button" data-act="rope" data-need="rope" title="V">Верёвка <kbd>V</kbd></button>
+          <button type="button" data-act="med" data-need="med" title="Аптечка">Аптечка</button>
+          <button type="button" data-act="inv" title="I">Рюкзак <kbd>I</kbd></button>
+          <button type="button" data-act="map" data-need="phone" title="M">Карта <kbd>M</kbd></button>
+          <button type="button" data-act="charge" data-need="bank" title="Зарядить">Зарядить</button>
+          <button type="button" data-act="torch" data-need="torch" title="T">Фонарь <kbd>T</kbd></button>
+          <button type="button" data-act="call" title="Клич — Ау!">Клич <kbd>C</kbd></button>
+          <button type="button" data-act="compass" data-need="compass" title="K">Компас <kbd>K</kbd></button>
+          <button type="button" data-act="settings" title="Настройки">⚙</button>
+          <button type="button" data-act="restart" title="Заново">Заново</button>
+        </div>
+
+        <div id="sleepOverlay" class="overlay hidden">
+          <div class="sleep-card">
+            <img src="/images/camp.webp" alt="Палатка в лесу у озера" />
+            <div id="sleepFire" aria-hidden="true"><i></i><i></i><i></i></div>
+            <div class="sleep-breath" aria-hidden="true"><i>z</i><i>z</i><i>z</i></div>
+            <div class="sleep-caption">Коля спит <b id="sleepClock"></b></div>
+            <progress id="sleepProgress" max="1" value="0" aria-label="Сон"></progress>
+          </div>
+        </div>
+        <div id="restMenu" class="rest-dock hidden">
+          <div class="rest-panel">
+            <div id="restActions" class="rest-actions"></div>
+            <button type="button" id="restStand" class="primary">Встать и идти</button>
+          </div>
+        </div>
+
+        <div id="mapOverlay" class="overlay hidden">
+          <div class="map-panel">
+            <div class="map-toolbar">
+              <button type="button" id="mapClear">Сбросить маршрут</button>
+              <button type="button" id="mapCharge">Зарядить</button>
+              <button type="button" id="mapClose">Закрыть (M/Esc)</button>
+              <span id="mapGps" class="map-gps">GPS: OK</span>
+              <span id="mapInfo" class="muted"></span>
+            </div>
+            <canvas id="mapCanvas"></canvas>
+            <p class="map-hint">Колесо — масштаб · клик по просеке — план маршрута · лес/реки на карте</p>
+          </div>
+        </div>
+
+        <div id="compassOverlay" class="overlay hidden">
+          <div class="compass-card">
+            <h2>Компас</h2>
+            <canvas id="compassCanvas" width="560" height="560"></canvas>
+            <small>12 часов — верх игрового экрана</small>
+            <div class="cyan">● Лагерь денисовцев <b id="campHour"></b></div>
+            <div class="gold">◆ Конечная точка <b id="goalHour"></b></div>
+            <button type="button" id="compassClose">Закрыть (K/Esc)</button>
+          </div>
+        </div>
+
+        <div id="invOverlay" class="overlay hidden">
+          <div class="modal-card inv-card">
+            <h2>Рюкзак <kbd>I</kbd></h2>
+            <table class="inv-table" id="invList">
+              <thead>
+                <tr><th></th><th>Предмет</th><th>Кол-во</th><th>Масса</th><th></th></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+            <button type="button" id="invClose">Закрыть <kbd>Esc</kbd></button>
+          </div>
+        </div>
+
+        <div id="campOverlay" class="overlay hidden">
+          <div class="modal-card fight-card">
+            <header><h2>Лагерь денисовцев</h2><span id="campStage">Встреча</span></header>
+            <div class="fight-arena" id="fightArena">
+              <div class="fighter" id="fighterKolya">
+                <img class="fighter-art" src="/images/kolya.webp" alt="Коля" />
+                <div class="fighter-name">Коля <b id="kolyaHp"></b></div>
+                <div class="fight-bar"><i id="kolyaHpBar"></i></div>
+                <div class="fighter-meta" id="kolyaFightMeta">Силы · нож</div>
+              </div>
+              <div class="fighter" id="fighterBoss">
+                <img class="fighter-art" src="/images/chief.webp" alt="Главарь денисовцев" />
+                <div class="fighter-name">Главарь <b id="bossHp"></b></div>
+                <div class="fight-bar enemy"><i id="bossHpBar"></i></div>
+                <div class="fighter-meta" id="bossMeta">Хозяин лагеря</div>
+              </div>
+            </div>
+            <p id="fightLog" class="fight-log" aria-live="polite"></p>
+            <div class="rest-actions" id="campActions">
+              <button type="button" data-camp="talk" class="primary">Договориться</button>
+              <button type="button" data-camp="trade">Обменять сникерс</button>
+              <button type="button" data-camp="argue">Поспорить</button>
+              <button type="button" data-camp="fight">Вступить в бой</button>
+              <button type="button" data-camp="leave" class="ghost">Уйти</button>
+            </div>
+            <button type="button" id="campContinue" class="primary hidden">Продолжить поход</button>
+          </div>
+        </div>
+
+        <div id="settingsOverlay" class="overlay hidden">
+          <div class="modal-card settings-card">
+            <div class="settings-brand">
+              <img src="/images/logo.jpg" alt="Логотип" width="72" height="72" />
+              <h2>Настройки</h2>
+            </div>
+            <label class="settings-row">Голос <input type="range" id="volVoice" min="0" max="1" step="0.05" value="0.9" /></label>
+            <label class="settings-row">Эффекты <input type="range" id="volSfx" min="0" max="1" step="0.05" value="0.5" /></label>
+            <label class="settings-row">Окружение <input type="range" id="volAmb" min="0" max="1" step="0.05" value="0.35" /></label>
+            <label class="settings-row">Масштаб UI <input type="range" id="uiScale" min="0.85" max="1.25" step="0.05" value="1" /></label>
+            <label class="settings-row check"><input type="checkbox" id="muteAll" /> Без звука</label>
+            <button type="button" id="settingsClose" class="primary">Закрыть</button>
+          </div>
+        </div>
+
+        <div id="results" class="overlay hidden">
+          <div class="modal-card results-card">
+            <h2>Цель похода достигнута</h2>
+            <p class="lead">Никакого практического результата не получено.</p>
+            <div class="results-heroes">
+              <img src="/images/garsing-finish.webp" alt="Коля и человек в Гарсингах" />
+            </div>
+            <table class="results-table" id="resultsTable">
+              <tbody></tbody>
+            </table>
+            <button type="button" id="newGameBtn" class="primary">Новая игра (новый seed)</button>
+          </div>
+        </div>
+      </section>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

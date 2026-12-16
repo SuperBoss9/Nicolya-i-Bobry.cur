@@ -1,0 +1,920 @@
+import { createSetupUI } from './ui/SetupUI';
+import { MapRenderer } from './ui/MapRenderer';
+import { bearing, clockDirection, drawDial } from './ui/Compass';
+import { GameState } from './game/GameState';
+import { ForestScene, tileToWorld } from './rendering/ForestScene';
+import { AudioManager } from './audio/AudioManager';
+import {
+  ITEMS,
+  canMakeFire,
+  packCalories,
+  selectedKnife,
+  knifePower,
+  type Inventory,
+} from './game/items';
+import { getTile } from './world/WorldGenerator';
+import { fmt } from './utils/math';
+import phrases from '../config/phrases.json';
+import * as THREE from 'three';
+
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+
+let game: GameState | null = null;
+let scene: ForestScene | null = null;
+let mapUi: MapRenderer | null = null;
+let audio = new AudioManager();
+let mapOpen = false;
+let compassOpen = false;
+let lastToast = 0;
+let keys = new Set<string>();
+let lastMove = 0;
+let pendingSeed = 0;
+let lastClickAt = 0;
+let lastClickTile = { x: -999, y: -999 };
+let lastAxeSound = 0;
+let lastClearedCount = 0;
+let campOpen = false;
+let round = 0;
+
+const ITEM_ICONS: Record<string, string> = {
+  snickers: '🍫',
+  stew: '🥫',
+  nuts: '🥜',
+  water: '💧',
+  knife0: '🔪',
+  knife1: '🗡️',
+  knife2: '⚔️',
+  knife3: '🪓',
+  shoe0: '👟',
+  shoe1: '🥾',
+  shoe2: '👢',
+  pants: '👖',
+  jacket: '🧥',
+  rain: '🌧️',
+  socks: '🧦',
+  hat: '🧢',
+  lighter: '🚬',
+  turbo: '🔥',
+  matches: '✨',
+  pot: '🍲',
+  stove: '⛽',
+  bank: '🔋',
+  compass: '🧭',
+  torch: '🔦',
+  chair: '🪑',
+  tent: '⛺',
+  axe: '🪓',
+  rope: '🪢',
+  med: '🩹',
+};
+
+function show(el: HTMLElement, on: boolean) {
+  el.classList.toggle('hidden', !on);
+}
+
+function toast(text: string) {
+  const t = $('toast');
+  t.textContent = text;
+  t.classList.add('show');
+  lastToast = performance.now() + 3600;
+}
+
+function setBar(id: string, pct: number, label: string) {
+  const el = document.getElementById(id) as HTMLElement | null;
+  if (el) el.style.width = `${clampPct(pct)}%`;
+  const text = id.replace('bar', 'hud');
+  const labelEl = document.getElementById(text);
+  if (labelEl) labelEl.textContent = label;
+}
+
+function clampPct(v: number) {
+  return Math.max(0, Math.min(100, v));
+}
+
+function updateToolbar() {
+  if (!game) return;
+  const g = game;
+  document.querySelectorAll('.toolbar button[data-need]').forEach((btn) => {
+    const need = (btn as HTMLElement).dataset.need!;
+    let ok = false;
+    if (need === 'phone') ok = g.phone > 0;
+    else if (need === 'bank') ok = !!g.inv.bank && !g.bankUsed;
+    else ok = !!(g.inv as Record<string, number>)[need];
+    btn.classList.toggle('hidden-need', !ok);
+  });
+}
+
+function updateHUD() {
+  if (!game) return;
+  const g = game;
+  $('hudTime').textContent = g.clock;
+  $('hudDay').textContent = String(g.day);
+  $('hudEnergy').textContent = fmt(g.energy);
+  $('hudStamina').textContent = Math.round(g.stamina) + '%';
+  $('hudWater').textContent = Math.round(g.water) + '%';
+  $('hudWet').textContent = Math.round(g.wet) + '%';
+  $('hudRage').textContent = Math.round(g.rage) + '%';
+  $('hudSanity').textContent = Math.round(g.sanity) + '%';
+  $('hudPhone').textContent = Math.round(g.phone) + '%';
+  $('hudWeight').textContent = g.weight.toFixed(2) + ' кг';
+  $('hudParty').textContent = String(g.party.length);
+  $('hudKm').textContent = g.stats.km.toFixed(2);
+  $('hudPoints').textContent = String(g.stats.points);
+  $('hudVis').textContent = g.visibility().toFixed(1);
+  const raining = g.raining;
+  $('hudRain').classList.toggle('hidden', !raining);
+  $('rainOverlay').classList.toggle('hidden', !raining);
+  if (g.injury > 5) {
+    $('hudRage').title = `Травма ${Math.round(g.injury)}% — аптечка`;
+  }
+
+  setBar('barEnergy', (g.energy / 1600) * 100, fmt(g.energy));
+  setBar('barStamina', g.stamina, Math.round(g.stamina) + '%');
+  setBar('barWater', g.water, Math.round(g.water) + '%');
+  setBar('barWet', g.wet, Math.round(g.wet) + '%');
+  setBar('barRage', g.rage, Math.round(g.rage) + '%');
+  setBar('barSanity', g.sanity, Math.round(g.sanity) + '%');
+  setBar('barPhone', g.phone, Math.round(g.phone) + '%');
+
+  const foodKcal = packCalories({
+    snickers: g.inv.snickers || 0,
+    nuts: g.inv.nuts || 0,
+    stew: g.inv.stew || 0,
+    water: 0,
+  } as Inventory);
+  $('hudSupplies').innerHTML = [
+    supplyChip('🍫', g.inv.snickers || 0, 'Сникерс'),
+    supplyChip('🥜', g.inv.nuts || 0, 'Орехи'),
+    supplyChip('🥫', g.inv.stew || 0, 'Тушёнка'),
+    supplyChip('💧', g.inv.water || 0, 'Вода'),
+    `<span class="supply-kcal" title="Калорийность припасов">Σ ${fmt(foodKcal)} ккал</span>`,
+    g.running ? '<span class="supply-run">БЕГ</span>' : '',
+  ].join('');
+
+  $('statSteps').textContent = fmt(g.stats.steps);
+  $('statKm').textContent = g.stats.km.toFixed(2) + ' км';
+  $('statBurn').textContent = fmt(g.stats.burn);
+  $('statPoints').textContent = String(g.stats.points);
+  $('statParty').textContent = g.party.length + ' чел.';
+  const visM = Math.round(g.visibility() * 28);
+  $('statVis').textContent = visM + ' м';
+
+  const journal = $('journal');
+  journal.innerHTML = g.logs
+    .slice(0, 28)
+    .map((l) => `<div class="row"><span class="t">${l.time}</span>${l.text}</div>`)
+    .join('');
+
+  updateToolbar();
+
+  if (g.voiceQueue.length) {
+    audio.flushQueue(g.voiceQueue);
+  }
+}
+
+function supplyChip(ico: string, n: number, title: string) {
+  return `<span class="supply-chip" title="${title}"><i>${ico}</i><b>${n}</b></span>`;
+}
+
+function wrapLog() {
+  if (!game) return;
+  const orig = game.log.bind(game);
+  game.log = (text: string, showMsg = true, voice?: string) => {
+    const r = orig(text, showMsg, voice);
+    if (showMsg && r) toast(text);
+    updateHUD();
+    return r;
+  };
+}
+
+function startGame(hour: number, inv: Inventory, seed: number) {
+  audio.unlock();
+  pendingSeed = seed;
+  game = new GameState(seed, hour, inv);
+  wrapLog();
+
+  show($('setup'), false);
+  show($('game'), true);
+  show($('results'), false);
+
+  const canvas = $('view') as unknown as HTMLCanvasElement;
+  if (!scene) {
+    scene = new ForestScene(canvas);
+    window.addEventListener('resize', resize);
+  }
+  resize();
+  scene.buildWorld(game.world);
+  scene.setZoom(18);
+
+  if (!mapUi) mapUi = new MapRenderer($('mapCanvas') as unknown as HTMLCanvasElement);
+  mapOpen = false;
+  compassOpen = false;
+  show($('mapOverlay'), false);
+  show($('compassOverlay'), false);
+  show($('campOverlay'), false);
+  show($('restMenu'), false);
+
+  toast(game.logs[0]?.text || '');
+  updateHUD();
+  requestAnimationFrame(frame);
+}
+
+function resize() {
+  if (!scene) return;
+  const canvas = $('view');
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  scene.resize(w, h);
+}
+
+let last = performance.now();
+let started = false;
+
+function frame(now: number) {
+  if (!game || !scene) return;
+  started = true;
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+
+  if (performance.now() > lastToast) $('toast').classList.remove('show');
+
+  // Sleep
+  if (game.sleeping) {
+    if (game.tickSleep(dt)) show($('sleepOverlay'), false);
+    $('sleepClock').textContent = game.clock;
+    $<HTMLProgressElement>('sleepProgress').value = game.sleepProgress;
+  } else if (!mapOpen && !compassOpen && !campOpen && !game.done) {
+    handleKeys(now);
+    game.tickMovement(dt);
+  }
+
+  if (mapOpen && game.phone > 0) {
+    if (game.drainPhoneMap(dt)) {
+      closeMap();
+      toast('Телефон сел. Карта закрыта.');
+    }
+  }
+
+  // Step sounds
+  if (!campOpen && (game.anim === 'walk' || game.anim === 'tired')) {
+    const t = getTile(game.world, game.x, game.y);
+    const kind =
+      t?.kind === 'road'
+        ? 'road'
+        : t?.kind === 'swamp' || game.swampSquelch
+          ? 'swamp'
+          : t?.kind === 'water'
+            ? 'water'
+            : 'grass';
+    audio.step(kind);
+  }
+  if (game.anim === 'fart' && now < game.fartUntil) audio.noise('fart');
+  if (game.anim === 'chop' && now - lastAxeSound > 280) {
+    audio.noise('axe');
+    lastAxeSound = now;
+  }
+  if (game.stats.cleared > lastClearedCount) {
+    lastClearedCount = game.stats.cleared;
+    const near = getTile(game.world, game.x, game.y);
+    if (near) scene.refreshProp(near);
+  }
+  if (game.boars.some((b) => Math.hypot(b.x - game!.rx, b.y - game!.ry) < 9 && game!.inSight(b.x, b.y))) {
+    audio.boarOink();
+  }
+  if (game.needDogBark) {
+    game.needDogBark = false;
+    audio.dogBark();
+  }
+  if (game.needBoarAttackSfx) {
+    game.needBoarAttackSfx = false;
+    audio.boarOink();
+  }
+  if (game.needBattleSfx) {
+    const s = game.needBattleSfx;
+    game.needBattleSfx = null;
+    audio.battle(s.hitBoss, s.hitKolya);
+  }
+
+  // Стрелка курса — отдельный островок под блоком часов/рекомендаций
+  const compass = $('navCompass');
+  const arrow = $('hudRouteArrow');
+  const clockBox = $('hudTime').closest('.trip-clock') as HTMLElement;
+  if (clockBox) {
+    const r = clockBox.getBoundingClientRect();
+    const gameBox = $('game').getBoundingClientRect();
+    compass.style.top = `${r.bottom - gameBox.top + 8}px`;
+    compass.style.left = `${r.left - gameBox.left}px`;
+  }
+  if (game.plannedDest && !mapOpen && !campOpen) {
+    const dx = game.plannedDest.x - game.rx;
+    const dy = game.plannedDest.y - game.ry;
+    const screenRight = dx - dy;
+    const screenUp = -dx - dy;
+    const screenAng = Math.atan2(screenRight, screenUp);
+    const yawDeg = ((scene?.camYaw ?? 0) * 180) / Math.PI;
+    compass.classList.remove('hidden');
+    arrow.style.transform = `rotate(${(screenAng * 180) / Math.PI - yawDeg}deg)`;
+  } else {
+    compass.classList.add('hidden');
+  }
+
+  game.tickPhoneLight(dt);
+  game.tickWeather(dt);
+
+  // Советы спутников / зомби под часами
+  const tipEl = $('partyTip');
+  const tip = game.nextPartyTip();
+  if (tip) {
+    tipEl.textContent = tip;
+    tipEl.classList.toggle('zombie', phrases.zombieTips.includes(tip));
+    tipEl.classList.remove('hidden');
+  } else {
+    tipEl.classList.add('hidden');
+  }
+
+  if (game.needTarzanCall) {
+    game.needTarzanCall = false;
+    audio.tarzanYell();
+  }
+
+  scene.update(game, dt, now);
+  scene.render();
+
+  if (mapOpen && mapUi) {
+    mapUi.resize();
+    mapUi.draw(game);
+    const info = $('mapInfo');
+    info.textContent = game.plannedDest
+      ? game.plannedPath.length
+        ? `План: ${game.plannedPath.length} кл. · заряд ${Math.round(game.phone)}%`
+        : `Точка · без маршрута · заряд ${Math.round(game.phone)}%`
+      : `Заряд ${Math.round(game.phone)}%` + (game.routeError ? ` · ${game.routeError}` : '');
+    const gpsEl = $('mapGps');
+    gpsEl.textContent = game.gpsBad ? 'GPS: СБОЙ' : 'GPS: OK';
+    gpsEl.classList.toggle('bad', game.gpsBad);
+  }
+
+  if (compassOpen) drawCompass();
+
+  // Camp trigger (можно возвращаться после ухода)
+  if (
+    !game.campDismissed &&
+    !campOpen &&
+    !mapOpen &&
+    !game.sleeping &&
+    !game.restOpen
+  ) {
+    const { camp } = game.world.meta;
+    if (Math.hypot(game.x - camp.x, game.y - camp.y) < 2.2) {
+      campOpen = true;
+      keys.clear();
+      game.campDone = false;
+      if (game.bossHp != null && game.bossHp <= 0) game.bossHp = null;
+      game.campTradeDone = false;
+      show($('campOverlay'), true);
+      game.beginCampEncounter();
+      updateFightUI();
+      $('fightLog').textContent = '«Это моё место, давай, уходи отсюда!»';
+      round = 0;
+    }
+  }
+
+  // Finish results after voice
+  if (game.done && !game.finalLinePlayed) {
+    game.finalLinePlayed = true;
+    setTimeout(() => showResults(), 4500);
+  }
+
+  updateHUD();
+  requestAnimationFrame(frame);
+}
+
+function handleKeys(now: number) {
+  if (!game || game.restOpen || game.sleeping || game.chopping) return;
+  // Не копить шаги: ждём визуального догона и кулдаун
+  if (!game.canAcceptStep()) return;
+  if (now - lastMove < 155 / Math.max(0.35, game.speedMul())) return;
+  let dx = 0;
+  let dy = 0;
+  if (keys.has('KeyW') || keys.has('ArrowUp') || keys.has('KeyЦ')) dy = -1;
+  if (keys.has('KeyS') || keys.has('ArrowDown') || keys.has('KeyЫ')) dy = 1;
+  if (keys.has('KeyA') || keys.has('ArrowLeft') || keys.has('KeyФ')) dx = -1;
+  if (keys.has('KeyD') || keys.has('ArrowRight') || keys.has('KeyВ')) dx = 1;
+  // Диагональ запрещаем — меньше «залипания» от одновременных клавиш
+  if (dx && dy) {
+    if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
+    else dx = 0;
+  }
+  if (dx || dy) {
+    if (game.path.length) {
+      game.path = [];
+      game.running = false;
+    }
+    game.followBudget = 0;
+    if (game.tryMove(dx, dy, true)) lastMove = now;
+  }
+}
+
+function openMap() {
+  if (!game) return;
+  if (game.phone <= 0) {
+    toast('Телефон сел. Карта недоступна.');
+    return;
+  }
+  game.onMapOpen();
+  mapOpen = true;
+  compassOpen = false;
+  show($('mapOverlay'), true);
+  show($('compassOverlay'), false);
+  mapUi?.resize();
+}
+
+function closeMap() {
+  mapOpen = false;
+  show($('mapOverlay'), false);
+}
+
+function openCompass() {
+  if (!game?.inv.compass) {
+    toast('Компаса нет.');
+    return;
+  }
+  compassOpen = true;
+  mapOpen = false;
+  show($('compassOverlay'), true);
+  show($('mapOverlay'), false);
+}
+
+function closeCompass() {
+  compassOpen = false;
+  show($('compassOverlay'), false);
+}
+
+function drawCompass() {
+  if (!game || !scene) return;
+  const { goal, camp } = game.world.meta;
+  const toCamp = bearing(scene.camera, camp.x - game.rx, camp.y - game.ry);
+  const toGoal = bearing(scene.camera, goal.x - game.rx, goal.y - game.ry);
+  drawDial($<HTMLCanvasElement>('compassCanvas'), toCamp, toGoal);
+  $('campHour').textContent = clockDirection(toCamp);
+  $('goalHour').textContent = clockDirection(toGoal);
+}
+
+function updateRestMenu() {
+  if (!game) return;
+  const box = $('restActions');
+  const g = game;
+  const btns: { id: string; label: string; disabled?: boolean; title?: string }[] = [
+    { id: 'snickers', label: `Сникерс (${g.inv.snickers || 0})`, disabled: !g.inv.snickers },
+    { id: 'nuts', label: `Орехи (${g.inv.nuts || 0})`, disabled: !g.inv.nuts },
+    { id: 'water', label: `Вода (${g.inv.water || 0})`, disabled: !g.inv.water || g.water >= 99 },
+    {
+      id: 'stewCold',
+      label: `Холодная тушёнка (${g.inv.stew || 0})`,
+      disabled: !g.inv.stew,
+    },
+    {
+      id: 'stewHot',
+      label: `Горячая тушёнка`,
+      disabled: !g.inv.stew || !g.inv.pot || (!g.restFire && !g.inv.stove),
+      title: 'Нужны котелок и огонь',
+    },
+    {
+      id: 'fire',
+      label: g.restFire ? 'Костёр горит' : 'Развести костёр',
+      disabled: g.restFire || !canMakeFire(g.inv, g.wet),
+      title: 'Нужна турбозажигалка, сухие спички или горелка',
+    },
+    {
+      id: 'mushroom',
+      label: 'Грибы рядом',
+      disabled: !g.nearObj('mushroom', 2),
+    },
+    { id: 'socks', label: 'Сменить носки', disabled: !g.inv.socks },
+    {
+      id: 'med',
+      label: g.injury > 0 ? `Аптечка (травма ${Math.round(g.injury)})` : 'Аптечка',
+      disabled: !g.inv.med,
+    },
+  ];
+  box.innerHTML = btns
+    .map(
+      (b) =>
+        `<button type="button" data-rest="${b.id}" ${b.disabled ? 'disabled' : ''} title="${b.title || ''}">${b.label}</button>`,
+    )
+    .join('');
+}
+
+function flashPhoto() {
+  const el = $('photoFlash');
+  el.classList.add('on');
+  setTimeout(() => el.classList.remove('on'), 90);
+}
+
+function updateFightUI() {
+  if (!game) return;
+  const g = game;
+  const knife = selectedKnife(g.inv);
+  const knifeName = knife ? ITEMS.find((i) => i.id === knife)?.name : 'кулаки';
+  const kolyaBar = $('kolyaHpBar');
+  const bossBar = $('bossHpBar');
+  kolyaBar.style.width = `${clampPct(g.kolyaFightHp)}%`;
+  bossBar.style.width = `${clampPct(g.bossHp ?? 100)}%`;
+  $('kolyaHp').textContent = `${Math.ceil(g.kolyaFightHp)} / 100`;
+  $('bossHp').textContent = `${Math.ceil(g.bossHp ?? 100)} / 100`;
+  $('kolyaFightMeta').textContent = `Силы ${Math.round(g.stamina)}% · ${knifeName} (+${knifePower(g.inv)})`;
+  $('bossMeta').textContent = g.campTradeDone ? 'Обмен завершён' : 'Обмен: 1 сникерс за припасы';
+  $('campStage').textContent = g.campDone ? (g.bossHp === 0 ? 'Победа' : g.kolyaFightHp === 0 ? 'Поражение' : 'Разговор окончен')
+    : round ? `Раунд ${round}` : 'Встреча';
+  const trade = document.querySelector<HTMLButtonElement>('[data-camp="trade"]')!;
+  trade.disabled = g.campTradeDone || !g.inv.snickers;
+  trade.textContent = g.campTradeDone ? 'Обмен завершён' : g.inv.snickers ? 'Обменять сникерс' : 'Нет сникерсов';
+  document.querySelector('[data-camp="fight"]')!.textContent = round ? 'Следующий раунд' : 'Вступить в бой';
+  show($('campActions'), !g.campDone);
+  show($('campContinue'), g.campDone);
+}
+
+function showResults() {
+  if (!game) return;
+  const g = game;
+  const s = g.stats;
+  const rows: [string, string][] = [
+    ['Карта (seed)', String(g.world.meta.seed)],
+    ['Время', `день ${g.day}, ${g.clock}`],
+    ['Пройдено', `${s.km.toFixed(2)} км`],
+    ['Шаги (~80 см)', String(s.steps)],
+    ['Сожжено ккал', fmt(s.burn)],
+    ['Фото / бобробаллы', `${s.photos} / ${s.points}`],
+    ['Сникерсы / грибы', `${s.snacks} / ${s.fungi}`],
+    ['Несварения', String(s.indigestion)],
+    ['Тухлые банки', String(s.badCans)],
+    ['Горячие / холодные обеды', `${s.hotMeals} / ${s.coldMeals}`],
+    ['Вода (бутылки)', String(s.waterDrunk)],
+    ['Падения / застревания', `${s.falls} / ${s.stuck}`],
+    ['Ругань', String(s.swears)],
+    ['Спутники потеряны / найдены', `${s.lossCount} / ${s.reunions}`],
+    ['Зомби в группе', String(s.zombieJoined)],
+    ['Кабаны', String(s.boarCount)],
+    ['Ночёвки / привалы', `${s.sleepCount} / ${s.restCount}`],
+    ['Зарядки телефона', String(s.chargeCount)],
+    ['Припасы от спутников', String(s.sharedTotal)],
+    ['Расчищено топориком', String(s.cleared)],
+    ['Бобров обнаружено', '0'],
+  ];
+  const body = $('resultsTable').querySelector('tbody')!;
+  body.innerHTML = rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('');
+  show($('results'), true);
+}
+
+function act(name: string) {
+  if (!game || game.done || game.sleeping || campOpen) return;
+  audio.unlock();
+  switch (name) {
+    case 'photo': {
+      if (game.phone <= 0) {
+        toast('Телефон сел — фото нельзя.');
+        break;
+      }
+      const art = game.takePhoto();
+      audio.noise('photo');
+      flashPhoto();
+      if (art && scene) {
+        const kp = tileToWorld(game.rx, game.ry);
+        scene.flyPhotoToKolya(art, kp);
+        scene.refreshProp(art);
+      }
+      break;
+    }
+    case 'chop':
+      if (game.restOpen) toast('Сначала встаньте с привала.');
+      else game.chopAhead();
+      break;
+    case 'interact': {
+      const before = game.nearObj('mushroom', 2.5);
+      const kind = game.interact();
+      if ((kind === 'mushroom' || (before && !before.obj)) && before && scene) {
+        scene.refreshProp(before);
+      }
+      break;
+    }
+    case 'mushroom': {
+      const tile = game.eatMushroom();
+      if (tile && scene) scene.refreshProp(tile);
+      break;
+    }
+    case 'eat':
+      game.eatOnMove();
+      break;
+    case 'drink':
+      game.drink();
+      break;
+    case 'rest':
+      if (game.startRest()) {
+        show($('restMenu'), true);
+        updateRestMenu();
+      }
+      break;
+    case 'rope': {
+      const bush = game.nearObj('bush', 1.2);
+      if (game.useRope() && bush && !bush.obj && scene) scene.refreshProp(bush);
+      break;
+    }
+    case 'med':
+      game.useMedkit();
+      break;
+    case 'camp':
+      if (game.restOpen) {
+        game.endRest();
+        show($('restMenu'), false);
+      }
+      if (game.startSleep()) {
+        keys.clear();
+        show($('sleepOverlay'), true);
+        show($('sleepFire'), game.restFire);
+        $('sleepClock').textContent = game.clock;
+        $<HTMLProgressElement>('sleepProgress').value = 0;
+        if (game.restFire) audio.noise('fire');
+      }
+      break;
+    case 'share':
+      game.shareSupplies();
+      break;
+    case 'inv':
+      showInv();
+      break;
+    case 'map':
+      if (mapOpen) closeMap();
+      else openMap();
+      break;
+    case 'charge':
+      game.chargePhone();
+      break;
+    case 'torch':
+      game.toggleTorch();
+      break;
+    case 'call':
+      game.callOut();
+      break;
+    case 'compass':
+      if (compassOpen) closeCompass();
+      else openCompass();
+      break;
+    case 'settings':
+      show($('settingsOverlay'), true);
+      break;
+    case 'restart':
+      if (confirm('Начать заново? Текущий поход будет потерян.')) location.reload();
+      break;
+  }
+  updateHUD();
+}
+
+function showInv() {
+  if (!game) return;
+  const table = $('invList') as HTMLTableElement;
+  const body = table.tBodies[0] || table.createTBody();
+  body.innerHTML = ITEMS.filter((i) => game!.inv[i.id])
+    .map((i) => {
+      const qty = game!.inv[i.id];
+      const mass = (qty * i.w).toFixed(2);
+      const ico = ITEM_ICONS[i.id] || '📦';
+      return `<tr data-id="${i.id}">
+        <td><div class="inv-ico" title="${i.name}">${ico}</div></td>
+        <td>${i.name}</td>
+        <td>${qty}</td>
+        <td>${mass} кг</td>
+        <td><button type="button" class="discard" data-discard="${i.id}">Выкинуть</button></td>
+      </tr>`;
+    })
+    .join('');
+  show($('invOverlay'), true);
+}
+
+// Events
+createSetupUI(startGame);
+
+document.querySelector('.toolbar')!.addEventListener('click', (e) => {
+  const btn = (e.target as HTMLElement).closest('button[data-act]') as HTMLButtonElement | null;
+  if (btn) act(btn.dataset.act!);
+});
+
+$('restStand').onclick = () => {
+  game?.endRest();
+  show($('restMenu'), false);
+};
+
+$('restActions').addEventListener('click', (e) => {
+  const btn = (e.target as HTMLElement).closest('button[data-rest]') as HTMLButtonElement | null;
+  if (!btn || !game) return;
+  const id = btn.dataset.rest!;
+  if (id === 'snickers' || id === 'nuts') {
+    if (id === 'snickers' && game.inv.snickers) {
+      game.inv.snickers--;
+      game.energy = Math.min(1600, game.energy + 245);
+      game.stats.snacks++;
+      game.log('Сникерс. +245 ккал.');
+    } else if (id === 'nuts' && game.inv.nuts) {
+      game.inv.nuts--;
+      game.energy = Math.min(1600, game.energy + 600);
+      game.log('Орехи. +600 ккал.');
+    }
+  } else if (id === 'water') game.drink();
+  else if (id === 'stewCold') game.eatStew(false);
+  else if (id === 'stewHot') game.eatStew(true);
+  else if (id === 'fire') {
+    game.lightFire();
+    audio.noise('fire');
+  } else if (id === 'mushroom') {
+    const tile = game.eatMushroom();
+    if (tile && scene) scene.refreshProp(tile);
+  } else if (id === 'socks') game.changeSocks();
+  else if (id === 'med') game.useMedkit();
+  updateRestMenu();
+  updateHUD();
+});
+
+$('mapClose').onclick = closeMap;
+$('mapClear').onclick = () => game?.clearPlan();
+$('mapCharge').onclick = () => game?.chargePhone();
+$('compassClose').onclick = closeCompass;
+$('camLeft').onclick = () => scene?.rotateCam(-Math.PI / 8);
+$('camRight').onclick = () => scene?.rotateCam(Math.PI / 8);
+$('camReset').onclick = () => scene?.resetCam();
+$('invClose').onclick = () => show($('invOverlay'), false);
+$('invList').addEventListener('click', (e) => {
+  const btn = (e.target as HTMLElement).closest('button[data-discard]') as HTMLButtonElement | null;
+  if (!btn || !game) return;
+  game.discardItem(btn.dataset.discard!);
+  showInv();
+  updateHUD();
+});
+$('settingsClose').onclick = () => show($('settingsOverlay'), false);
+$('newGameBtn').onclick = () => location.reload();
+
+$('campActions').addEventListener('click', (e) => {
+  const btn = (e.target as HTMLElement).closest('button[data-camp]') as HTMLButtonElement | null;
+  if (!btn || !game || game.campDone) return;
+  const choice = btn.dataset.camp!;
+  const before = game.logs[0];
+  const boss = game.bossHp ?? 100;
+  const kolya = game.kolyaFightHp;
+  game.resolveCamp(choice);
+  if (choice === 'fight') {
+    round++;
+    const hitBoss = (game.bossHp ?? 100) < boss;
+    const hitKolya = game.kolyaFightHp < kolya;
+    audio.battle(hitBoss, hitKolya);
+    for (const fighter of [hitBoss && 'fighterBoss', hitKolya && 'fighterKolya']) {
+      if (fighter) $(fighter).animate(
+        [{ transform: 'translateX(-5px)', filter: 'brightness(1.5)' }, { transform: 'translateX(4px)' }, { transform: 'none' }],
+        { duration: 240, delay: fighter === 'fighterKolya' ? 220 : 60 },
+      );
+    }
+  }
+  const count = game.logs.indexOf(before);
+  if (count > 0) $('fightLog').textContent = game.logs.slice(0, count).reverse().map(l => l.text).join(' ');
+  updateFightUI();
+  updateHUD();
+});
+
+$('campContinue').onclick = () => {
+  campOpen = false;
+  game?.dismissCamp();
+  show($('campOverlay'), false);
+};
+
+$('mapCanvas').addEventListener('click', (e) => {
+  if (!game || !mapUi || e.detail === 0) return;
+  const cell = mapUi.cellAt(e.clientX, e.clientY, game);
+  if (!cell) return;
+  const t = getTile(game.world, cell.x, cell.y);
+  if (!t) return;
+  game.planRoute(cell.x, cell.y);
+  if (!game.plannedPath.length) toast('Точка поставлена. Маршрута нет — идите по стрелке.');
+});
+
+window.addEventListener('keydown', (e) => {
+  if (!game || game.sleeping || campOpen) return;
+  keys.add(e.code);
+  if (e.repeat) return;
+  const k = e.key.toLowerCase();
+  if (k === 'escape') {
+    closeMap();
+    closeCompass();
+    show($('invOverlay'), false);
+    show($('settingsOverlay'), false);
+    if (game.restOpen) {
+      game.endRest();
+      show($('restMenu'), false);
+    }
+    e.preventDefault();
+  }
+  if (e.code === 'KeyX' && !mapOpen && !compassOpen) act('chop');
+  if (k === 'm' || k === 'ь') {
+    if (mapOpen) closeMap();
+    else openMap();
+    e.preventDefault();
+  }
+  if (k === 'k' || k === 'л') {
+    if (compassOpen) closeCompass();
+    else openCompass();
+    e.preventDefault();
+  }
+  if (k === 't' || k === 'е') act('torch');
+  if (k === 'c' || k === 'с') act('call');
+  if (k === 'v' || k === 'м') act('rope');
+  if (k === 'g' || k === 'п') act('eat');
+  if (k === 'h' || k === 'р') act('drink');
+  if (k === 'f' || k === 'а') act('photo');
+  if (k === 'e' || k === 'у') act('interact');
+  if (k === '[' || e.code === 'BracketLeft') scene?.rotateCam(-Math.PI / 8);
+  if (k === ']' || e.code === 'BracketRight') scene?.rotateCam(Math.PI / 8);
+  if (k === 'r' || k === 'к' || e.code === 'Space') {
+    act('rest');
+    e.preventDefault();
+  }
+  if (k === 'b' || k === 'и') act('camp');
+  if (k === 'i' || k === 'ш') act('inv');
+  if (k === '+' || k === '=') scene?.setZoom((scene as ForestScene & { targetZoom: number }).targetZoom - 2);
+  if (k === '-') scene?.setZoom((scene as ForestScene & { targetZoom: number }).targetZoom + 2);
+});
+
+window.addEventListener('keyup', (e) => keys.delete(e.code));
+window.addEventListener('blur', () => keys.clear());
+
+$('view').addEventListener(
+  'wheel',
+  (e) => {
+    e.preventDefault();
+    if (!scene) return;
+    const s = scene as ForestScene & { targetZoom: number };
+    scene.setZoom(s.targetZoom + (e.deltaY > 0 ? 1.5 : -1.5));
+  },
+  { passive: false },
+);
+
+// Click-to-move on terrain; double-click = бег; повторный клик = стоп
+$('view').addEventListener('pointerdown', (e) => {
+  if (!game || !scene || mapOpen || compassOpen || game.restOpen || game.done || game.sleeping || game.chopping) return;
+  if ((e.target as HTMLElement).closest('.toolbar, .hud, .overlay, .modal')) return;
+  const canvas = $('view') as unknown as HTMLCanvasElement;
+  const rect = canvas.getBoundingClientRect();
+  const ndc = new THREE.Vector2(
+    ((e.clientX - rect.left) / rect.width) * 2 - 1,
+    -((e.clientY - rect.top) / rect.height) * 2 + 1,
+  );
+  const raycaster = new THREE.Raycaster();
+  raycaster.setFromCamera(ndc, scene.camera);
+  const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  const hit = new THREE.Vector3();
+  if (!raycaster.ray.intersectPlane(plane, hit)) return;
+  const CELL = 1.4;
+  const tx = Math.round(hit.x / CELL);
+  const ty = Math.round(hit.z / CELL);
+  if (!game.inSight(tx, ty) && !game.path.length) {
+    toast('Клетка вне видимости.');
+    return;
+  }
+  const now = performance.now();
+  const isDouble =
+    now - lastClickAt < 350 && Math.abs(tx - lastClickTile.x) <= 1 && Math.abs(ty - lastClickTile.y) <= 1;
+  lastClickAt = now;
+  lastClickTile = { x: tx, y: ty };
+  game.setTarget(tx, ty, isDouble || e.detail >= 2);
+});
+
+$('volVoice').oninput = (e) => audio.setVolumes({ voice: Number((e.target as HTMLInputElement).value) });
+$('volSfx').oninput = (e) => audio.setVolumes({ sfx: Number((e.target as HTMLInputElement).value) });
+$('volAmb').oninput = (e) => audio.setVolumes({ amb: Number((e.target as HTMLInputElement).value) });
+$('muteAll').onchange = (e) => audio.setMuted((e.target as HTMLInputElement).checked);
+$('uiScale').oninput = (e) => {
+  document.documentElement.style.setProperty('--ui-scale', (e.target as HTMLInputElement).value);
+};
+
+// Persist settings
+try {
+  const raw = localStorage.getItem('pohod-settings');
+  if (raw) {
+    const s = JSON.parse(raw);
+    if (s.voice != null) {
+      ($('volVoice') as HTMLInputElement).value = s.voice;
+      audio.setVolumes(s);
+    }
+    if (s.uiScale) {
+      ($('uiScale') as HTMLInputElement).value = s.uiScale;
+      document.documentElement.style.setProperty('--ui-scale', s.uiScale);
+    }
+  }
+} catch {
+  /* ignore */
+}
+
+window.addEventListener('beforeunload', () => {
+  localStorage.setItem(
+    'pohod-settings',
+    JSON.stringify({ ...audio.volumes, uiScale: ($('uiScale') as HTMLInputElement).value }),
+  );
+});
+
+void started;
+void pendingSeed;
