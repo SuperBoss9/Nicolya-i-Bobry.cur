@@ -39,22 +39,17 @@ export function createSetupUI(onStart: (hour: number, inv: Inventory, seed: numb
         const meta = GROUP_META[g] || { icon: '📦', hint: '' };
         let body = '';
         if (g === 'Провизия') {
-          const rows = ITEMS.filter((i) => i.group === g)
+          body = ITEMS.filter((i) => i.group === g)
             .map((i) => {
               const k = (i as { k?: number }).k;
-              return `<tr>
-                <td><span class="food-ico">${FOOD_ICONS[i.id] || '📦'}</span></td>
-                <td><b>${i.name}</b><small>${i.desc}</small></td>
-                <td>${Math.round(i.w * 1000)} г</td>
-                <td>${k ? k + ' ккал' : '—'}</td>
-                <td class="qty"><button type="button" class="small" data-id="${i.id}" data-d="-1">−</button><b>${config[i.id] || 0}</b><button type="button" class="small" data-id="${i.id}" data-d="1">+</button></td>
-              </tr>`;
+              const meta = `${Math.round(i.w * 1000)} г${k ? ` · ${k} ккал` : ''} · ${i.desc}`;
+              return `<div class="option food-option">
+                <span class="food-ico" aria-hidden="true">${FOOD_ICONS[i.id] || '📦'}</span>
+                <div class="desc"><b>${i.name}</b><small>${meta}</small></div>
+                <div class="qty"><button type="button" class="small" data-id="${i.id}" data-d="-1">−</button><b>${config[i.id] || 0}</b><button type="button" class="small" data-id="${i.id}" data-d="1">+</button></div>
+              </div>`;
             })
             .join('');
-          body = `<table class="food-table">
-            <thead><tr><th></th><th>Продукт</th><th>Масса</th><th>Энергия</th><th>Кол-во</th></tr></thead>
-            <tbody>${rows}</tbody>
-          </table>`;
         } else {
           body = ITEMS.filter((i) => i.group === g)
             .map((i) => {

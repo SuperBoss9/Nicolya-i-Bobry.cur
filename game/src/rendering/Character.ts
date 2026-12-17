@@ -595,3 +595,59 @@ export function createSquirrel(): THREE.Group {
   g.scale.setScalar(0.95);
   return g;
 }
+
+/** Бобр ~½ человека, грызёт дерево; смотрит вдоль +X */
+export function createBeaver(): THREE.Group {
+  const g = new THREE.Group();
+  const fur = new THREE.MeshStandardMaterial({ color: 0x5a3a22, roughness: 0.92 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x2a1a10, roughness: 0.88 });
+  const belly = new THREE.MeshStandardMaterial({ color: 0x8a6a48, roughness: 0.9 });
+
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.22, 0.28, 5, 8), fur);
+  body.rotation.z = Math.PI / 2;
+  body.position.set(0.05, 0.32, 0);
+  body.castShadow = true;
+  g.add(body);
+
+  const tum = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 6), belly);
+  tum.position.set(0.08, 0.26, 0);
+  tum.scale.set(1.1, 0.75, 0.9);
+  g.add(tum);
+
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), fur);
+  head.position.set(0.38, 0.34, 0);
+  head.castShadow = true;
+  g.add(head);
+
+  const snout = new THREE.Mesh(new THREE.SphereGeometry(0.08, 7, 5), dark);
+  snout.position.set(0.5, 0.3, 0);
+  snout.scale.set(1.1, 0.75, 0.9);
+  g.add(snout);
+
+  const earL = new THREE.Mesh(new THREE.SphereGeometry(0.045, 6, 5), fur);
+  earL.position.set(0.34, 0.46, 0.1);
+  const earR = earL.clone();
+  earR.position.z = -0.1;
+  g.add(earL, earR);
+
+  for (const [lx, lz] of [
+    [-0.12, 0.1],
+    [-0.12, -0.1],
+    [0.2, 0.1],
+    [0.2, -0.1],
+  ] as const) {
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 0.2, 5), dark);
+    leg.position.set(lx, 0.1, lz);
+    g.add(leg);
+  }
+
+  // Плоский бобровый хвост
+  const tail = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.04, 0.18), dark);
+  tail.position.set(-0.32, 0.22, 0);
+  tail.rotation.z = -0.15;
+  g.add(tail);
+
+  // ~½ роста человека
+  g.scale.setScalar(1.25);
+  return g;
+}

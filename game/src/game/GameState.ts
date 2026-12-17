@@ -14,6 +14,12 @@ import {
   selectedKnife,
   knifePower,
 } from './items';
+import {
+  type AchievementId,
+  resetUnlocked,
+  saveUnlocked,
+  achievementById,
+} from './achievements';
 
 export type DistractKind = 'look' | 'wrong' | 'stuck' | 'wander';
 
@@ -97,6 +103,8 @@ export interface GameStats {
   km: number;
   burn: number;
   cleared: number;
+  beaversSeen: number;
+  gnawPhotos: number;
 }
 
 export type AnimState =
@@ -153,6 +161,15 @@ export class GameState {
   squirrels: Squirrel[] = [];
   private squirrelCooldown = 0;
   private squirrelSeenLog = false;
+  /** Живой бобр у просеки (скрытый порог баллов 300–500) */
+  beaver: { x: number; y: number; facing: number } | null = null;
+  private beaverSpawned = false;
+  private beaverMet = false;
+  /** Случайный порог бобробаллов; игроку не показывается */
+  private beaverPointThreshold = 500;
+  /** Свежие ачивки для тоста в UI */
+  pendingAchievements: AchievementId[] = [];
+  unlockedAchievements = resetUnlocked();
 
   restOpen = false;
   restFire = false;
@@ -221,6 +238,8 @@ export class GameState {
   chopUntil = 0;
   anim: AnimState = 'idle';
   animUntil = 0;
+  /** Отлетающие цифры урона/эффектов (экран) */
+  floatPops: { text: string; x: number; y: number; color: string; t0: number }[] = [];
 
   fungi = 0;
   badFungusAt: number;
@@ -262,6 +281,7 @@ export class GameState {
     this.phone = balance.startPhone;
     this.badFungusAt = this.rng.int(1, 10);
     this.fungusBadSlots = [this.badFungusAt];
+    this.beaverPointThreshold = this.rng.int(300, 500);
 
     this.stats = {
       snacks: 0,
@@ -289,6 +309,8 @@ export class GameState {
       km: 0,
       burn: 0,
       cleared: 0,
+      beaversSeen: 0,
+      gnawPhotos: 0,
     };
 
     for (let i = 0; i < 6; i++) {
@@ -463,6 +485,72 @@ export class GameState {
         if (t && this.inSight(x, y)) t.seen = true;
       }
     }
+  }
+
+  unlockAchievement(id: AchievementId) {
+    if (this.unlockedAchievements.has(id)) return;
+    this.unlockedAchievements.add(id);
+    saveUnlocked(this.unlockedAchievements);
+    this.pendingAchievements.push(id);
+    const a = achievementById(id);
+    this.log(`Ачивка: ${a.icon} ${a.title}`, false);
+  }
+
+  private checkCommonAchievements() {
+    if (this.stats.km >= 1) this.unlockAchievement('first_km');
+    if (this.stats.points >= 500) this.unlockAchievement('five_hundred');
+    this.trySpawnBeaver();
+    if (this.stats.fungi >= 5) this.unlockAchievement('fungi_five');
+    if (this.stats.cleared >= 10) this.unlockAchievement('woodcutter');
+    if (this.sanity <= 0) this.unlockAchievement('mind_blown');
+    if (this.raining && this.stats.steps > 0) this.unlockAchievement('rain_hike');
+  }
+
+  /** Бобр у просеки: 15–30 клеток от цели (человек в Гарсингах) */
+  trySpawnBeaver() {
+    if (this.beaverSpawned || this.stats.points < this.beaverPointThreshold) return;
+    const { goal } = this.world.meta;
+    const candidates: { x: number; y: number; facing: number }[] = [];
+    for (let y = 8; y < balance.mapSize - 8; y++) {
+      for (let x = 8; x < balance.mapSize - 8; x++) {
+        const dGoal = dist(x, y, goal.x, goal.y);
+        if (dGoal < 15 || dGoal > 30) continue;
+        const t = getTile(this.world, x, y);
+        if (!t || t.kind === 'water' || t.kind === 'swamp' || t.border) continue;
+        if (!this.nearRoad(x, y, 2)) continue;
+        // Нужно дерево рядом — «грызёт»
+        let tree: { x: number; y: number } | null = null;
+        for (const [dx, dy] of [
+          [1, 0],
+          [-1, 0],
+          [0, 1],
+          [0, -1],
+        ] as const) {
+          const n = getTile(this.world, x + dx, y + dy);
+          if (n?.obj === 'tree' && !n.cleared) {
+            tree = { x: n.x, y: n.y };
+            break;
+          }
+        }
+        if (!tree) continue;
+        const facing = Math.atan2(tree.y - y, tree.x - x);
+        candidates.push({ x, y, facing });
+      }
+    }
+    if (!candidates.length) return;
+    this.beaver = this.rng.pick(candidates);
+    this.beaverSpawned = true;
+    this.log('Где-то у просеки слышен хруст — бобр грызёт дерево.');
+  }
+
+  private tickBeaverMeet() {
+    if (!this.beaver || this.beaverMet) return;
+    if (dist(this.rx, this.ry, this.beaver.x, this.beaver.y) > 5.5) return;
+    if (!this.inSight(this.beaver.x, this.beaver.y)) return;
+    this.beaverMet = true;
+    this.stats.beaversSeen++;
+    this.unlockAchievement('beaver_meet');
+    this.log('Живой бобр! Грызёт ствол у просеки. Тише — не спугни.', true, 'Ого, бобёр!');
   }
 
   log(text: string, show = true, voice?: string) {
@@ -876,6 +964,7 @@ export class GameState {
 
     this.trail.push({ x: this.x, y: this.y });
     if (this.trail.length > 2000) this.trail.shift();
+    this.checkCommonAchievements();
   }
 
   afterStep() {
@@ -887,6 +976,7 @@ export class GameState {
     this.maybeAloneBoarAttack();
     this.checkCamp();
     this.checkFinish();
+    this.checkCommonAchievements();
     if (this.stamina < 20 && this.rng.chance(0.05)) {
       this.log('Коля: «Уф, тяжеловато.»', true, 'Уф, тяжеловато.');
     }
@@ -913,14 +1003,22 @@ export class GameState {
     this.stats.boarCount++;
     this.needBoarAttackSfx = true;
     this.swear(phrases.boarAttack);
+    // ачивка за отгон — в repelBoar
     const defend = this.inv.axe ? '«Топор» (X) или «Действие» (E)' : '«Действие» (E)';
     const flash = this.darkness() >= 0.4 && this.phone > 0 ? ', вспышка (F)' : '';
     this.log(`Кабан бросился! ${defend}${flash}.`);
   }
 
+  /** Экранная цифра над клеткой (урон и т.п.) */
+  spawnFloat(text: string, color = '#ff6a4a', x = this.rx, y = this.ry) {
+    this.floatPops.push({ text, x, y, color, t0: performance.now() });
+    if (this.floatPops.length > 12) this.floatPops.shift();
+  }
+
   private resolveHostileBoarBite(b: Boar) {
     if (!b.hostile || this.done) return;
     const bite = this.stamina * balance.boarAttackStaminaFrac;
+    const shown = Math.max(1, Math.round(bite));
     this.stamina = Math.max(0, this.stamina - bite);
     this.injury = clamp(this.injury + 10, 0, 100);
     b.hostile = false;
@@ -932,7 +1030,8 @@ export class GameState {
     const len = Math.hypot(dx, dy) || 1;
     b.vx = (dx / len) * 3.5;
     b.vy = (dy / len) * 3.5;
-    this.log(`Кабан отъел силы (−${Math.round(bite)}).`);
+    this.spawnFloat(`−${shown}`, '#ff6a4a', this.rx, this.ry);
+    this.log(`Кабан отъел силы (−${shown}).`);
   }
 
   /** Вспышка телефона ночью отпугивает кабанов */
@@ -960,14 +1059,17 @@ export class GameState {
   }
 
   private repelBoar(boar: Boar, speed: number) {
+    const wasHostile = !!boar.hostile;
     const dx = boar.x - this.rx;
     const dy = boar.y - this.ry;
     const length = Math.hypot(dx, dy);
     boar.hostile = false;
     boar.retreating = true;
+    boar.biteAt = undefined;
     boar.vx = (length ? dx / length : this.heading.x) * speed;
     boar.vy = (length ? dy / length : this.heading.y) * speed;
     boar.life = Math.min(boar.life, 1.1);
+    if (wasHostile) this.unlockAchievement('boar_kick');
   }
 
   kickBoar(): boolean {
@@ -1035,6 +1137,7 @@ export class GameState {
       this.zombieFound = true;
     }
     this.stats.zombieJoined++;
+    this.unlockAchievement('zombie_pal');
     this.log('Коля: «Это ещё кто такой?»', true, 'Это ещё кто такой?');
     this.log('Турист-зомби ковыляет следом. Палатка волочится. Рассудок подтачивает.');
   }
@@ -1279,6 +1382,7 @@ export class GameState {
 
   private tickSanityBreak() {
     if (this.sanity <= 0) {
+      this.unlockAchievement('mind_blown');
       if (!this.sanityBroken) this.beginSanityBreak();
       else {
         const now = performance.now();
@@ -1424,6 +1528,7 @@ export class GameState {
     }
     this.boars = this.boars.filter((b) => b.life > 0);
     this.tickSquirrels(dt);
+    this.tickBeaverMeet();
   }
 
   private isWetTile(x: number, y: number): boolean {
@@ -1521,12 +1626,13 @@ export class GameState {
         vy: acrossY * speed,
         life: 3.2 + this.rng.range(0, 1.2),
       });
-      if (!this.squirrelSeenLog) {
-        this.squirrelSeenLog = true;
-        this.log('Рыжая белка метнулась через просеку. После грибов лес оживает…');
-      }
-      return true;
+    if (!this.squirrelSeenLog) {
+      this.squirrelSeenLog = true;
+      this.log('Рыжая белка метнулась через просеку. После грибов лес оживает…');
+      this.unlockAchievement('squirrel_dawn');
     }
+    return true;
+  }
     return false;
   }
 
@@ -1767,6 +1873,7 @@ export class GameState {
     this.stats.reunions++;
     this.lossCooldownSteps = 18;
     this.forestSteps = 0;
+    this.unlockAchievement('reunite');
     this.log(
       byRope ? `Вытащили ${m.name} верёвкой.` : `${m.name} снова с отрядом.`,
       true,
@@ -1785,6 +1892,7 @@ export class GameState {
       this.party.unshift(m);
       this.lossCooldownSteps = 14;
       this.forestSteps = 0;
+      this.unlockAchievement('reunite');
       this.log(`${m.name} снова с отрядом.`, true, 'О! Живой!');
       return true;
     }
@@ -1826,6 +1934,7 @@ export class GameState {
   /** Клич: потеряшки и зомби в радиусе 10 клеток идут к Коле */
   callOut(): boolean {
     if (this.done || this.sleeping || this.restOpen) return false;
+    this.unlockAchievement('call_echo');
     this.log('Коля: «Ааааа-уууууу!»', true, phrases.call);
     const r = balance.callRadius;
     let any = false;
@@ -2150,6 +2259,7 @@ export class GameState {
     near.cleared = true;
     this.fungi++;
     this.stats.fungi++;
+    this.checkCommonAchievements();
     this.energy = Math.min(balance.maxEnergy, this.energy + balance.mushroomKcal);
     this.stamina = clamp(this.stamina + balance.mushroomStamina, 0, 100);
 
@@ -2160,6 +2270,7 @@ export class GameState {
 
     if (bad) {
       this.stats.indigestion++;
+      this.unlockAchievement('gas_crisis');
       this.fartUntil = performance.now() + 5700;
       this.stamina = Math.max(0, this.stamina - 8);
       this.anim = 'fart';
@@ -2285,6 +2396,9 @@ export class GameState {
       gnaw.cleared = true;
       const pts = this.rng.int(50, 130);
       this.stats.points += pts;
+      this.stats.gnawPhotos++;
+      this.unlockAchievement('gnaw_shot');
+      this.checkCommonAchievements();
       this.log(`Фото погрыза! +${pts} бобробаллов.`, true, 'Щёлк. Бобровый шедевр.');
       return gnaw;
     }
@@ -2367,6 +2481,7 @@ export class GameState {
     this.done = true;
     this.path = [];
     this.restOpen = false;
+    this.unlockAchievement('finish_line');
     this.log(`Человек в Гарсингах: «${phrases.final}»`, true, phrases.final);
   }
 
@@ -2511,6 +2626,8 @@ export class GameState {
       this.inv.stew = (this.inv.stew || 0) + cans;
       this.log(`Победа! Главарь сел на пенёк. Трофей: тушёнка ×${cans}.`);
       this.stats.points += 40;
+      this.unlockAchievement('camp_champ');
+      this.checkCommonAchievements();
       this.finishCampEncounter(true);
       return 'done';
     }

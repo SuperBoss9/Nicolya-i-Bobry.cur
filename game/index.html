@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
-    <title>Поход к бобрам 1.03</title>
+    <title>Поход к бобрам 1.04</title>
     <link rel="stylesheet" href="/src/styles/main.css" />
   </head>
   <body>
@@ -20,7 +20,7 @@
                 alt="Логотип — Поход к бобрам"
               />
               <div class="setup-brand-text">
-                <p class="eyebrow">Изометрический походный симулятор · 1.03</p>
+                <p class="eyebrow">Изометрический походный симулятор · 1.04</p>
                 <h1>Поход к бобрам</h1>
                 <p class="lead">
                   Коля идёт к бобровой запруде, где его ждёт человек в берцах «Гарсинг». Лес, завалы, плохой GPS и
@@ -76,6 +76,7 @@
 
       <section id="game" class="screen hidden">
         <canvas id="view"></canvas>
+        <div id="floatLayer" class="float-layer" aria-hidden="true"></div>
         <div id="photoFlash" class="photo-flash" aria-hidden="true"></div>
         <div id="rainOverlay" class="rain-overlay hidden" aria-hidden="true"></div>
 
@@ -154,6 +155,7 @@
           <button type="button" data-act="torch" data-need="torch" title="T">Фонарь <kbd>T</kbd></button>
           <button type="button" data-act="call" title="Клич — Ау!">Клич <kbd>C</kbd></button>
           <button type="button" data-act="compass" data-need="compass" title="K">Компас <kbd>K</kbd></button>
+          <button type="button" data-act="achievements" title="Ачивки">Ачивки</button>
           <button type="button" data-act="settings" title="Настройки">⚙</button>
           <button type="button" data-act="restart" title="Заново">Заново</button>
         </div>
@@ -261,6 +263,15 @@
           </div>
         </div>
 
+        <div id="achievementsOverlay" class="overlay hidden">
+          <div class="modal-card achievements-card">
+            <h2>Ачивки</h2>
+            <p class="lead" id="achievementsProgress"></p>
+            <div id="achievementsList" class="achievements-list"></div>
+            <button type="button" id="achievementsClose" class="primary">Закрыть</button>
+          </div>
+        </div>
+
         <div id="results" class="overlay hidden">
           <div class="modal-card results-card">
             <h2>Цель похода достигнута</h2>
@@ -269,10 +280,11 @@
             <div class="results-heroes">
               <img src="/images/garsing-finish.webp" alt="Коля и человек в Гарсингах" />
             </div>
+            <div id="resultsAchievements" class="results-achievements"></div>
             <table class="results-table" id="resultsTable">
               <tbody></tbody>
             </table>
-            <button type="button" id="newGameBtn" class="primary">Новая игра (новый seed)</button>
+            <button type="button" id="newGameBtn" class="primary results-new-game">Новая игра</button>
           </div>
         </div>
       </section>

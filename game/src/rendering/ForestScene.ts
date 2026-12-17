@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 import { mats } from './materials';
-import { createCharacter, createBoar, createDog, createSquirrel, type CharacterHandle } from './Character';
+import {
+  createCharacter,
+  createBoar,
+  createDog,
+  createSquirrel,
+  createBeaver,
+  type CharacterHandle,
+} from './Character';
 import type { GameState } from '../game/GameState';
 import type { Tile, WorldData } from '../world/types';
 import { getTile } from '../world/WorldGenerator';
@@ -116,6 +123,7 @@ export class ForestScene {
   campOwner: CharacterHandle | null = null;
   boarMeshes: THREE.Object3D[] = [];
   squirrelMeshes: THREE.Object3D[] = [];
+  beaverMesh: THREE.Object3D | null = null;
   dogMeshes = new Map<number, THREE.Group>();
   gasPuffs: { mesh: THREE.Mesh; life: number }[] = [];
   tentMesh: THREE.Object3D | null = null;
@@ -372,6 +380,14 @@ export class ForestScene {
     while (this.terrainGroup.children.length) this.terrainGroup.remove(this.terrainGroup.children[0]);
     while (this.propsGroup.children.length) this.propsGroup.remove(this.propsGroup.children[0]);
     while (this.horizonGroup.children.length) this.horizonGroup.remove(this.horizonGroup.children[0]);
+    if (this.beaverMesh) {
+      this.actorsGroup.remove(this.beaverMesh);
+      this.beaverMesh = null;
+    }
+    for (const m of this.boarMeshes) this.actorsGroup.remove(m);
+    this.boarMeshes = [];
+    for (const m of this.squirrelMeshes) this.actorsGroup.remove(m);
+    this.squirrelMeshes = [];
     this.tileProps.clear();
     this.waterMeshes = [];
     this.crownFade = [];
@@ -1306,6 +1322,26 @@ export class ForestScene {
       mesh.visible = g.inSight(s.x, s.y) || Math.hypot(s.x - g.rx, s.y - g.ry) < 12;
     }
 
+    // Бобр у просеки
+    if (g.beaver) {
+      if (!this.beaverMesh) {
+        this.beaverMesh = createBeaver();
+        this.actorsGroup.add(this.beaverMesh);
+      }
+      const bv = g.beaver;
+      const pos = tileToWorld(bv.x, bv.y);
+      this.beaverMesh.position.set(pos.x, 0, pos.z);
+      this.beaverMesh.rotation.y = bv.facing;
+      // Ритм грызения — лёгкий кивок головы вперёд
+      const gnaw = Math.sin(now / 180) * 0.12;
+      this.beaverMesh.position.x += Math.cos(bv.facing) * gnaw * 0.15;
+      this.beaverMesh.position.z += Math.sin(bv.facing) * gnaw * 0.15;
+      this.beaverMesh.visible =
+        g.inSight(bv.x, bv.y) || Math.hypot(bv.x - g.rx, bv.y - g.ry) < 14;
+    } else if (this.beaverMesh) {
+      this.beaverMesh.visible = false;
+    }
+
     // Hallucination
     if (now < g.effectUntil) {
       this.camera.rotateZ(Math.sin(now / 200) * 0.02);
@@ -1315,6 +1351,19 @@ export class ForestScene {
 
   render() {
     this.renderer.render(this.scene, this.camera);
+  }
+
+  /** Экранные координаты клетки относительно canvas (для отлетающих цифр) */
+  projectTile(tx: number, ty: number, height = 1.7): { x: number; y: number } | null {
+    const pos = tileToWorld(tx, ty);
+    pos.y = height;
+    const ndc = pos.clone().project(this.camera);
+    if (!Number.isFinite(ndc.x) || !Number.isFinite(ndc.y)) return null;
+    const el = this.renderer.domElement;
+    return {
+      x: (ndc.x * 0.5 + 0.5) * el.clientWidth,
+      y: (-ndc.y * 0.5 + 0.5) * el.clientHeight,
+    };
   }
 }
 

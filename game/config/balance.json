@@ -35,7 +35,7 @@
   "squeezeTreeMaxScale": 1.02,
   "kcalPerCell": { "road": 10, "foot": 13, "grass": 19, "water": 26, "swamp": 28 },
   "phoneDrainPerCell": 0.1,
-  "phonePhotoDrain": 2,
+  "phonePhotoDrain": 1,
   "phoneMapDrainPerSec": 0.42,
   "visibilityDay": 15.5,
   "visibilityNight": 2.5,

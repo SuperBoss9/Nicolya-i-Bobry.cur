@@ -16,6 +16,7 @@ import { getTile } from './world/WorldGenerator';
 import { fmt } from './utils/math';
 import phrases from '../config/phrases.json';
 import balance from '../config/balance.json';
+import { ACHIEVEMENTS, achievementById } from './game/achievements';
 import * as THREE from 'three';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -74,11 +75,42 @@ function show(el: HTMLElement, on: boolean) {
   el.classList.toggle('hidden', !on);
 }
 
-function toast(text: string) {
+function toast(text: string, ach = false) {
   const t = $('toast');
   t.textContent = text;
+  t.classList.toggle('ach-toast', ach);
   t.classList.add('show');
-  lastToast = performance.now() + 3600;
+  lastToast = performance.now() + (ach ? 4800 : 3600);
+}
+
+function flushAchievements() {
+  if (!game || !game.pendingAchievements.length) return;
+  // Одна ачивка за раз — остальные в следующих кадрах после тоста
+  if (performance.now() < lastToast) return;
+  const id = game.pendingAchievements.shift()!;
+  const a = achievementById(id);
+  toast(`Ачивка: ${a.icon} ${a.title}`, true);
+}
+
+function renderAchievementsPanel() {
+  const unlocked = game?.unlockedAchievements ?? new Set();
+  const n = unlocked.size;
+  $('achievementsProgress').textContent = `Открыто ${n} из ${ACHIEVEMENTS.length}`;
+  $('achievementsList').innerHTML = ACHIEVEMENTS.map((a) => {
+    const on = unlocked.has(a.id);
+    return `<div class="ach-row${on ? '' : ' locked'}">
+      <div class="ach-ico">${on ? a.icon : '🔒'}</div>
+      <div>
+        <div class="ach-title">${a.title}</div>
+        <div class="ach-desc">${a.desc}</div>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function openAchievements() {
+  renderAchievementsPanel();
+  show($('achievementsOverlay'), true);
 }
 
 function setBar(id: string, pct: number, label: string) {
@@ -104,6 +136,32 @@ function updateToolbar() {
     else ok = !!(g.inv as Record<string, number>)[need];
     btn.classList.toggle('hidden-need', !ok);
   });
+  updateActionChrome();
+}
+
+/** Прячем линейку / поворот, если они наезжают на кнопки действий */
+function rectsOverlap(a: DOMRect, b: DOMRect, pad = 6): boolean {
+  return !(
+    a.right + pad <= b.left ||
+    a.left - pad >= b.right ||
+    a.bottom + pad <= b.top ||
+    a.top - pad >= b.bottom
+  );
+}
+
+function updateActionChrome() {
+  const toolbar = document.querySelector('.toolbar') as HTMLElement | null;
+  const rotate = document.querySelector('.view-rotate') as HTMLElement | null;
+  const scale = $('mapScale');
+  if (!toolbar || !rotate || !scale) return;
+  if ($('game').classList.contains('hidden')) return;
+
+  const tb = toolbar.getBoundingClientRect();
+  if (tb.width < 2 || tb.height < 2) return;
+
+  // visibility:hidden оставляет геометрию — можно мерить без мерцания
+  rotate.classList.toggle('layout-clash', rectsOverlap(rotate.getBoundingClientRect(), tb));
+  scale.classList.toggle('layout-clash', rectsOverlap(scale.getBoundingClientRect(), tb));
 }
 
 function updateHUD() {
@@ -177,6 +235,7 @@ function updateHUD() {
     .join('');
 
   updateToolbar();
+  flushAchievements();
 
   if (g.voiceQueue.length) {
     audio.flushQueue(g.voiceQueue);
@@ -237,6 +296,7 @@ function resize() {
   const w = canvas.clientWidth;
   const h = canvas.clientHeight;
   scene.resize(w, h);
+  updateActionChrome();
 }
 
 let last = performance.now();
@@ -362,7 +422,9 @@ function frame(now: number) {
 
   scene.update(game, dt, now);
   scene.render();
+  flushFloatPops();
   updateMapScale();
+  updateActionChrome();
 
   if (mapOpen && mapUi) {
     mapUi.resize();
@@ -468,6 +530,31 @@ function openCompass() {
 function closeCompass() {
   compassOpen = false;
   show($('compassOverlay'), false);
+}
+
+/** Отлетающие цифры урона над Колей */
+function flushFloatPops() {
+  if (!game || !scene) return;
+  const layer = $('floatLayer');
+  const now = performance.now();
+  // Убрать просроченные DOM-элементы
+  layer.querySelectorAll('.float-num').forEach((el) => {
+    const born = Number((el as HTMLElement).dataset.t0 || 0);
+    if (now - born > 1300) el.remove();
+  });
+  while (game.floatPops.length) {
+    const pop = game.floatPops.shift()!;
+    const screen = scene.projectTile(pop.x, pop.y);
+    if (!screen) continue;
+    const el = document.createElement('div');
+    el.className = 'float-num';
+    el.textContent = pop.text;
+    el.style.color = pop.color;
+    el.style.left = `${screen.x}px`;
+    el.style.top = `${screen.y}px`;
+    el.dataset.t0 = String(pop.t0);
+    layer.appendChild(el);
+  }
 }
 
 /** Картографическая линейка: правый край фиксирован, рост влево от zoom */
@@ -668,11 +755,22 @@ function showResults() {
     ['Зарядки телефона', String(s.chargeCount)],
     ['Припасы от спутников', String(s.sharedTotal)],
     ['Расчищено топориком', String(s.cleared)],
-    ['Бобров обнаружено', '0'],
+    ['Бобров встречено', String(s.beaversSeen)],
+    ['Фото погрызов', String(s.gnawPhotos)],
   ];
   const body = $('resultsTable').querySelector('tbody')!;
   body.innerHTML = rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('');
   $('finishLine').textContent = `Человек в Гарсингах · «${phrases.final}»`;
+  const achBox = $('resultsAchievements');
+  const unlocked = [...g.unlockedAchievements];
+  achBox.innerHTML = unlocked.length
+    ? unlocked
+        .map((id) => {
+          const a = achievementById(id);
+          return `<span class="ach-chip">${a.icon} ${a.title}</span>`;
+        })
+        .join('')
+    : '';
   show($('results'), true);
 }
 
@@ -770,6 +868,9 @@ function act(name: string) {
       if (compassOpen) closeCompass();
       else openCompass();
       break;
+    case 'achievements':
+      openAchievements();
+      break;
     case 'settings':
       show($('settingsOverlay'), true);
       break;
@@ -862,6 +963,7 @@ $('invList').addEventListener('click', (e) => {
   updateHUD();
 });
 $('settingsClose').onclick = () => show($('settingsOverlay'), false);
+$('achievementsClose').onclick = () => show($('achievementsOverlay'), false);
 $('newGameBtn').onclick = () => location.reload();
 
 $('campActions').addEventListener('click', (e) => {
