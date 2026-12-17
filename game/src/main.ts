@@ -151,14 +151,24 @@ function updateHUD() {
     g.running ? '<span class="supply-run">БЕГ</span>' : '',
   ].join('');
 
+  const compactHud = window.matchMedia('(max-width: 720px)').matches;
   $('statSteps').textContent = fmt(g.stats.steps);
-  $('statKm').textContent = g.stats.km.toFixed(2) + ' км';
-  $('statAvgSpeed').textContent = g.averageSpeedKmh().toFixed(1) + ' км/ч';
-  $('statCurSpeed').textContent = g.currentSpeedKmh().toFixed(1) + ' км/ч';
-  $('statTripTime').textContent = g.tripTimeLabel();
+  $('statKm').textContent = compactHud ? g.stats.km.toFixed(2) : g.stats.km.toFixed(2) + ' км';
+  $('statAvgSpeed').textContent = compactHud
+    ? g.averageSpeedKmh().toFixed(1)
+    : g.averageSpeedKmh().toFixed(1) + ' км/ч';
+  $('statCurSpeed').textContent = compactHud
+    ? g.currentSpeedKmh().toFixed(1)
+    : g.currentSpeedKmh().toFixed(1) + ' км/ч';
+  $('statTripTime').textContent = compactHud
+    ? (() => {
+        const m = Math.max(0, Math.floor(g.minutes));
+        return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
+      })()
+    : g.tripTimeLabel();
   $('statBurn').textContent = fmt(g.stats.burn);
   $('statPoints').textContent = String(g.stats.points);
-  $('statParty').textContent = g.party.length + ' чел.';
+  $('statParty').textContent = compactHud ? String(g.party.length) : g.party.length + ' чел.';
 
   const journal = $('journal');
   journal.innerHTML = g.logs

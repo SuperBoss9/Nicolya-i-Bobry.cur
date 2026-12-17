@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
-    <title>Поход к бобрам 1.02</title>
+    <title>Поход к бобрам 1.03</title>
     <link rel="stylesheet" href="/src/styles/main.css" />
   </head>
   <body>
@@ -20,7 +20,7 @@
                 alt="Логотип — Поход к бобрам"
               />
               <div class="setup-brand-text">
-                <p class="eyebrow">Изометрический походный симулятор · 1.02</p>
+                <p class="eyebrow">Изометрический походный симулятор · 1.03</p>
                 <h1>Поход к бобрам</h1>
                 <p class="lead">
                   Коля идёт к бобровой запруде, где его ждёт человек в берцах «Гарсинг». Лес, завалы, плохой GPS и
@@ -98,32 +98,32 @@
         <aside id="hud" class="hud">
           <div class="hud-top">
             <div class="hud-meta">
-              <span>Вес <b id="hudWeight">0 кг</b></span>
-              <span>Спутн. <b id="hudParty">3</b></span>
-              <span>Вид. <b id="hudVis">—</b> м</span>
+              <span title="Вес"><i class="pico" aria-hidden="true">⚖</i><span class="lbl">Вес</span> <b id="hudWeight">0 кг</b></span>
+              <span title="Спутники"><i class="pico" aria-hidden="true">👥</i><span class="lbl">Спутн.</span> <b id="hudParty">3</b></span>
+              <span title="Видимость"><i class="pico" aria-hidden="true">👁</i><span class="lbl">Вид.</span> <b id="hudVis">—</b><span class="lbl"> м</span><span class="pico-unit"> м</span></span>
             </div>
             <div class="bars">
-              <div class="bar" data-bar="energy"><span>Энергия</span><div class="track"><i id="barEnergy"></i></div><b id="hudEnergy">850</b></div>
-              <div class="bar" data-bar="stamina"><span>Силы</span><div class="track"><i id="barStamina"></i></div><b id="hudStamina">100%</b></div>
-              <div class="bar" data-bar="water"><span>Вода</span><div class="track"><i id="barWater"></i></div><b id="hudWater">100%</b></div>
-              <div class="bar" data-bar="wet"><span>Влажность</span><div class="track"><i id="barWet"></i></div><b id="hudWet">0%</b></div>
-              <div class="bar" data-bar="rage"><span>Раздражение</span><div class="track"><i id="barRage"></i></div><b id="hudRage">0%</b></div>
-              <div class="bar" data-bar="sanity"><span>Рассудок</span><div class="track"><i id="barSanity"></i></div><b id="hudSanity">100%</b></div>
-              <div class="bar" data-bar="phone"><span>Телефон</span><div class="track"><i id="barPhone"></i></div><b id="hudPhone">100%</b></div>
+              <div class="bar" data-bar="energy" title="Энергия"><span><i class="pico" aria-hidden="true">⚡</i><span class="lbl">Энергия</span></span><div class="track"><i id="barEnergy"></i></div><b id="hudEnergy">850</b></div>
+              <div class="bar" data-bar="stamina" title="Силы"><span><i class="pico" aria-hidden="true">💪</i><span class="lbl">Силы</span></span><div class="track"><i id="barStamina"></i></div><b id="hudStamina">100%</b></div>
+              <div class="bar" data-bar="water" title="Вода"><span><i class="pico" aria-hidden="true">💧</i><span class="lbl">Вода</span></span><div class="track"><i id="barWater"></i></div><b id="hudWater">100%</b></div>
+              <div class="bar" data-bar="wet" title="Влажность"><span><i class="pico" aria-hidden="true">💦</i><span class="lbl">Влажность</span></span><div class="track"><i id="barWet"></i></div><b id="hudWet">0%</b></div>
+              <div class="bar" data-bar="rage" title="Раздражение"><span><i class="pico" aria-hidden="true">💢</i><span class="lbl">Раздражение</span></span><div class="track"><i id="barRage"></i></div><b id="hudRage">0%</b></div>
+              <div class="bar" data-bar="sanity" title="Рассудок"><span><i class="pico" aria-hidden="true">🧠</i><span class="lbl">Рассудок</span></span><div class="track"><i id="barSanity"></i></div><b id="hudSanity">100%</b></div>
+              <div class="bar" data-bar="phone" title="Телефон"><span><i class="pico" aria-hidden="true">📱</i><span class="lbl">Телефон</span></span><div class="track"><i id="barPhone"></i></div><b id="hudPhone">100%</b></div>
             </div>
           </div>
           <div class="hud-supplies" id="hudSupplies"></div>
           <div class="hud-stats" id="hudStats">
             <h3>Статистика похода</h3>
             <div class="stats-grid">
-              <div><span>Шаги</span><b id="statSteps">0</b></div>
-              <div><span>Пройдено</span><b id="statKm">0.00 км</b></div>
-              <div><span>Средняя скорость</span><b id="statAvgSpeed">0.0 км/ч</b></div>
-              <div><span>Текущая скорость</span><b id="statCurSpeed">0.0 км/ч</b></div>
-              <div><span>Время похода</span><b id="statTripTime">0 ч 00 мин</b></div>
-              <div><span>Калории</span><b id="statBurn">0</b></div>
-              <div><span>Бобробаллы</span><b id="statPoints">0</b></div>
-              <div><span>Спутники</span><b id="statParty">3 чел.</b></div>
+              <div title="Шаги"><span><i class="pico" aria-hidden="true">👣</i><span class="lbl">Шаги</span></span><b id="statSteps">0</b></div>
+              <div title="Пройдено"><span><i class="pico" aria-hidden="true">🗺</i><span class="lbl">Пройдено</span></span><b id="statKm">0.00 км</b></div>
+              <div title="Средняя скорость"><span><i class="pico" aria-hidden="true">⌀</i><span class="lbl">Средняя скорость</span></span><b id="statAvgSpeed">0.0 км/ч</b></div>
+              <div title="Текущая скорость"><span><i class="pico" aria-hidden="true">🏃</i><span class="lbl">Текущая скорость</span></span><b id="statCurSpeed">0.0 км/ч</b></div>
+              <div title="Время похода"><span><i class="pico" aria-hidden="true">⏱</i><span class="lbl">Время похода</span></span><b id="statTripTime">0 ч 00 мин</b></div>
+              <div title="Калории"><span><i class="pico" aria-hidden="true">🔥</i><span class="lbl">Калории</span></span><b id="statBurn">0</b></div>
+              <div title="Бобробаллы"><span><i class="pico" aria-hidden="true">🦫</i><span class="lbl">Бобробаллы</span></span><b id="statPoints">0</b></div>
+              <div title="Спутники"><span><i class="pico" aria-hidden="true">👥</i><span class="lbl">Спутники</span></span><b id="statParty">3 чел.</b></div>
             </div>
           </div>
           <div class="journal-wrap">

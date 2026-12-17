@@ -127,6 +127,12 @@ h3 {
     grid-template-columns: 1fr;
   }
 
+  /* На узком экране правила уходят в общий скролл, не липнут */
+  .island-rules {
+    position: static;
+    top: auto;
+  }
+
   .setup-brand {
     flex-direction: column;
     align-items: flex-start;
@@ -162,8 +168,30 @@ h3 {
 }
 
 @media (max-width: 720px) {
+  #setup {
+    padding: 16px 12px 36px;
+  }
+
+  .setup-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
   .equipment-islands {
     grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .island-rules {
+    position: static;
+  }
+
+  .preset-row {
+    flex-direction: column;
+  }
+
+  .preset-row .preset-btn {
+    width: 100%;
   }
 }
 
@@ -629,6 +657,15 @@ button:disabled {
   font-size: 16px;
   font-weight: 700;
   color: var(--text);
+}
+
+.pico {
+  display: none;
+  font-style: normal;
+  line-height: 1;
+}
+.pico-unit {
+  display: none;
 }
 
 .food-table {
@@ -1371,11 +1408,182 @@ kbd {
 }
 
 @media (max-width: 720px) {
+  /* HUD сверху — не пересекается с тулбаром снизу */
   .hud {
-    top: 72px;
-    width: calc(100% - 16px);
-    right: 8px;
-    left: 8px;
-    max-height: 38vh;
+    top: 56px;
+    bottom: auto;
+    width: calc(100% - 10px);
+    right: 5px;
+    left: 5px;
+    max-height: none;
+    gap: 3px;
+    pointer-events: none;
+    zoom: 1;
+  }
+  .view-rotate,
+  .map-scale,
+  .journal-wrap {
+    display: none !important;
+  }
+
+  .pico {
+    display: inline;
+  }
+  .lbl {
+    display: none !important;
+  }
+  .pico-unit {
+    display: inline;
+  }
+
+  .hud-top,
+  .hud-supplies,
+  .hud-stats {
+    padding: 2px 5px;
+    border-radius: 6px;
+    background: rgba(10, 14, 12, 0.7);
+    border-color: rgba(58, 74, 64, 0.7);
+  }
+
+  .hud-meta {
+    margin-bottom: 2px;
+    gap: 2px 6px;
+    font-size: 9px;
+  }
+  .hud-meta .pico {
+    margin-right: 1px;
+  }
+
+  .bars {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1px 5px;
+  }
+  .bar {
+    grid-template-columns: 12px 1fr 28px;
+    gap: 2px;
+    font-size: 9px;
+  }
+  .bar span {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .bar .pico {
+    font-size: 9px;
+  }
+  .bar .track {
+    height: 3px;
+  }
+  .bar b {
+    font-size: 9px;
+  }
+
+  .hud-supplies {
+    gap: 2px;
+    font-size: 10px;
+    padding: 2px 4px;
+  }
+  .supply-chip {
+    padding: 0 4px;
+    border-radius: 4px;
+  }
+  .supply-chip i {
+    font-size: 10px;
+  }
+  .supply-kcal {
+    font-size: 9px;
+    margin-left: 1px;
+  }
+
+  .hud-stats h3 {
+    display: none;
+  }
+  .stats-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1px 3px;
+  }
+  .stats-grid div {
+    flex-direction: row;
+    align-items: center;
+    gap: 2px;
+    padding: 1px 4px;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 4px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    background: rgba(0, 0, 0, 0.18);
+  }
+  .stats-grid span {
+    display: inline-flex;
+    font-size: 9px;
+  }
+  .stats-grid b {
+    font-size: 9px;
+    font-weight: 600;
+  }
+
+  .toolbar {
+    gap: 3px;
+    padding: 4px 5px calc(4px + env(safe-area-inset-bottom));
+    zoom: 1;
+  }
+  .toolbar button {
+    font-size: 10px;
+    padding: 4px 6px;
+    line-height: 1.15;
+    border-radius: 6px;
+  }
+  .toolbar kbd {
+    display: none;
+  }
+
+  .trip-clock {
+    top: 6px;
+    left: 6px;
+    right: 6px;
+    max-width: none;
+    width: auto;
+    flex-wrap: nowrap;
+    gap: 6px;
+    padding: 4px 8px;
+    font-size: 11px;
+    zoom: 1;
+    overflow: hidden;
+  }
+  #hudTime {
+    font-size: 14px;
+    flex-shrink: 0;
+  }
+  .trip-clock > span {
+    border-left: 1px solid #465248;
+    padding-left: 6px;
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+  .hud-rain {
+    flex: 0 0 auto;
+    margin: 0;
+    padding: 0 0 0 6px;
+    border-top: none;
+    border-left: 1px solid #3a5060;
+    font-size: 10px;
+    letter-spacing: 0.04em;
+  }
+  .party-tip {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+    padding: 0 0 0 6px;
+    border-top: none;
+    border-left: 1px solid #465248;
+    font-size: 10px;
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .hud {
+    top: 36px;
   }
 }
