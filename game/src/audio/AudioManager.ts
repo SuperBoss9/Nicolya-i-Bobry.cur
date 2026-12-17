@@ -1,7 +1,18 @@
 import phrases from '../../config/phrases.json';
 
 type Surface = 'road' | 'trail' | 'grass' | 'water' | 'swamp';
-type Effect = 'axe-brush' | 'axe-wood' | 'axe-defend' | 'kick' | 'cough' | 'fart' | 'photo' | 'ignite' | 'swing' | 'impact';
+type Effect =
+  | 'axe-brush'
+  | 'axe-wood'
+  | 'axe-defend'
+  | 'kick'
+  | 'cough'
+  | 'burp'
+  | 'fart'
+  | 'photo'
+  | 'ignite'
+  | 'swing'
+  | 'impact';
 type Bed = 'forest-day' | 'forest-night' | 'fire';
 type Volumes = { voice: number; sfx: number; amb: number };
 type Sample = Effect | Bed | 'boar-charge' | `boar-${number}` | `dog-${number}` | `step-${Surface}-${number}`;
@@ -177,7 +188,8 @@ export class AudioManager {
   }
 
   effect(kind: Effect) {
-    void this.sample(kind, kind === 'fart' ? 0.68 : 0.83);
+    const gain = kind === 'fart' ? 0.68 : kind === 'burp' ? 0.78 : 0.83;
+    void this.sample(kind, gain, kind === 'burp' ? 0.92 + Math.random() * 0.12 : 1);
   }
 
   boarOink(distance: number, charge = false) {

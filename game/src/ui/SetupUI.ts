@@ -1,6 +1,6 @@
 import {
   ITEMS,
-  defaultInventory,
+  randomStarterInventory,
   takeAllPreset,
   lightPreset,
   packWeight,
@@ -25,7 +25,8 @@ const FOOD_ICONS: Record<string, string> = {
 };
 
 export function createSetupUI(onStart: (hour: number, inv: Inventory, seed: number) => void) {
-  let config = defaultInventory();
+  // При первом открытии сборов — случайный набор; дальше только руками / пресеты
+  let config = randomStarterInventory();
   const equipment = document.getElementById('equipment')!;
   const packWeightEl = document.getElementById('packWeight')!;
   const packCalEl = document.getElementById('packCal')!;

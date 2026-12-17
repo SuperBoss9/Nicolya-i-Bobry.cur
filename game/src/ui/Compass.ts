@@ -15,7 +15,9 @@ export function clockDirection(angle: number | null) {
   return `${Math.floor(minutes / 60) || 12}:${String(minutes % 60).padStart(2, '0')}`;
 }
 
-export function drawDial(canvas: HTMLCanvasElement, camp: number | null, goal: number | null) {
+export type CompassNeedle = { angle: number | null; length: number; color: string };
+
+export function drawDial(canvas: HTMLCanvasElement, needles: CompassNeedle[]) {
   const ctx = canvas.getContext('2d')!;
   ctx.setTransform(2, 0, 0, 2, 280, 280);
   ctx.clearRect(-140, -140, 280, 280);
@@ -29,7 +31,7 @@ export function drawDial(canvas: HTMLCanvasElement, camp: number | null, goal: n
   ctx.textBaseline = 'middle';
   ctx.font = 'bold 15px Segoe UI, sans-serif';
   for (let i = 0; i < 60; i++) {
-    const angle = turn * i / 60;
+    const angle = (turn * i) / 60;
     ctx.save();
     ctx.rotate(angle);
     ctx.fillStyle = i % 5 ? '#526558' : '#c4c6ac';
@@ -40,7 +42,7 @@ export function drawDial(canvas: HTMLCanvasElement, camp: number | null, goal: n
       ctx.fillText(String(i / 5 || 12), Math.sin(angle) * 108, -Math.cos(angle) * 108);
     }
   }
-  // Different lengths keep both arrowheads readable even at identical bearings.
+  // Different lengths keep arrowheads readable even at identical bearings.
   function needle(angle: number | null, length: number, color: string) {
     if (angle === null) return;
     ctx.save();
@@ -58,8 +60,7 @@ export function drawDial(canvas: HTMLCanvasElement, camp: number | null, goal: n
     ctx.fill();
     ctx.restore();
   }
-  needle(goal, 94, '#e0b84a');
-  needle(camp, 65, '#4ec7c4');
+  for (const n of needles) needle(n.angle, n.length, n.color);
   ctx.fillStyle = '#eee6cd';
   ctx.beginPath();
   ctx.arc(0, 0, 5, 0, turn);

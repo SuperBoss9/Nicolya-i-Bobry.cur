@@ -537,3 +537,61 @@ export function createBoar(): THREE.Group {
   g.scale.setScalar(0.72);
   return g;
 }
+
+/** Мелкая рыжая белка — смотрит вдоль +X */
+export function createSquirrel(): THREE.Group {
+  const g = new THREE.Group();
+  const fur = new THREE.MeshStandardMaterial({ color: 0xc45a28, roughness: 0.88 });
+  const belly = new THREE.MeshStandardMaterial({ color: 0xe8c090, roughness: 0.9 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x3a2218, roughness: 0.85 });
+
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.07, 0.1, 4, 6), fur);
+  body.rotation.z = Math.PI / 2;
+  body.position.set(0.02, 0.16, 0);
+  body.castShadow = true;
+  g.add(body);
+
+  const tummy = new THREE.Mesh(new THREE.SphereGeometry(0.05, 6, 5), belly);
+  tummy.position.set(0.04, 0.13, 0);
+  tummy.scale.set(1.1, 0.7, 0.85);
+  g.add(tummy);
+
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.065, 8, 6), fur);
+  head.position.set(0.16, 0.2, 0);
+  head.castShadow = true;
+  g.add(head);
+
+  const earL = new THREE.Mesh(new THREE.ConeGeometry(0.025, 0.05, 4), fur);
+  earL.position.set(0.14, 0.27, 0.035);
+  const earR = earL.clone();
+  earR.position.z = -0.035;
+  g.add(earL, earR);
+
+  const nose = new THREE.Mesh(new THREE.SphereGeometry(0.018, 5, 4), dark);
+  nose.position.set(0.21, 0.185, 0);
+  g.add(nose);
+
+  for (const [lx, lz] of [
+    [-0.04, 0.035],
+    [-0.04, -0.035],
+    [0.08, 0.035],
+    [0.08, -0.035],
+  ] as const) {
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.014, 0.08, 4), dark);
+    leg.position.set(lx, 0.04, lz);
+    g.add(leg);
+  }
+
+  // Пушистый хвост дугой
+  const tail = new THREE.Mesh(new THREE.CapsuleGeometry(0.045, 0.16, 4, 6), fur);
+  tail.position.set(-0.14, 0.22, 0);
+  tail.rotation.z = -1.05;
+  tail.scale.set(1, 1, 0.7);
+  g.add(tail);
+  const tailTip = new THREE.Mesh(new THREE.SphereGeometry(0.05, 6, 5), fur);
+  tailTip.position.set(-0.22, 0.3, 0);
+  g.add(tailTip);
+
+  g.scale.setScalar(0.95);
+  return g;
+}

@@ -170,16 +170,21 @@ describe('Поход', () => {
   it('loses companions even when another event happened recently, then recovers them with rope', () => {
     const g = hike();
     vi.spyOn(g.rng, 'chance').mockReturnValue(false);
-    for (let step = 1; step <= 30; step++) {
+    for (let step = 1; step <= 50; step++) {
       g.x++;
       const t = getTile(g.world, g.x, g.y)!;
       Object.assign(t, { kind: 'grass', foot: false });
       g.trail.push({ x: g.x, y: g.y });
       g.lastEvent = g.stats.steps = step;
       g.updateCompanions();
+      if (g.lost.length) break;
     }
-    expect(g.party).toHaveLength(2);
     expect(g.lost).toHaveLength(1);
+    expect(g.party.filter((p) => !p.distract).length).toBe(2);
+    // Потеряшка уходит дальше зоны автоподбора — подходим для верёвки
+    const lost = g.lost[0];
+    g.x = lost.x + 2;
+    g.y = lost.y;
     expect(g.useRope()).toBe(true);
     expect(g.party).toHaveLength(3);
     expect(g.lost).toHaveLength(0);

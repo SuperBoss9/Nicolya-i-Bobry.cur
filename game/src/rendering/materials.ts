@@ -11,20 +11,18 @@ export const mats = {
   sedge: new THREE.MeshStandardMaterial({ color: 0xada75f, roughness: 0.9, side: THREE.DoubleSide }),
   road: new THREE.MeshStandardMaterial({ color: 0x8a7658, roughness: 0.9, metalness: 0 }),
   roadMud: new THREE.MeshStandardMaterial({ color: 0x6b5a42, roughness: 0.95, metalness: 0 }),
-  // Вода — сине-бирюзовая, отдельно от зелени
-  water: new THREE.MeshStandardMaterial({
-    color: 0x2a6a8a,
-    roughness: 0.12,
-    metalness: 0.28,
+  // Вода / реки — приглушённый синий (MeshBasic, без зелёного hemi-тона)
+  water: new THREE.MeshBasicMaterial({
+    color: 0x3a6f8e,
     transparent: true,
-    opacity: 0.82,
+    opacity: 0.9,
+    toneMapped: false,
   }),
-  river: new THREE.MeshStandardMaterial({
-    color: 0x1e5a7a,
-    roughness: 0.1,
-    metalness: 0.32,
+  river: new THREE.MeshBasicMaterial({
+    color: 0x2f7aa0,
     transparent: true,
-    opacity: 0.86,
+    opacity: 0.92,
+    toneMapped: false,
   }),
   pole: new THREE.MeshStandardMaterial({ color: 0x6b5538, roughness: 0.92, metalness: 0 }),
   shovel: new THREE.MeshStandardMaterial({ color: 0x8a9098, roughness: 0.45, metalness: 0.55 }),

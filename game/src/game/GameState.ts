@@ -15,6 +15,16 @@ import {
   knifePower,
 } from './items';
 
+export type DistractKind = 'look' | 'wrong' | 'stuck' | 'wander';
+
+export interface CompanionDistract {
+  kind: DistractKind;
+  /** Шаги отряда с момента отвлечения */
+  steps: number;
+  tx: number;
+  ty: number;
+}
+
 export interface Companion {
   id: number;
   name: string;
@@ -25,8 +35,12 @@ export interface Companion {
   zombie?: boolean;
   /** Мелкая белая собака у одного походника */
   dog?: boolean;
+  /** Скорость относительно Коли (~0.9..1.1) */
+  speedMul: number;
   /** Примерный район потери на карте */
   lostArea?: { x: number; y: number; r: number };
+  /** Отвлёкся / уходит не туда — ещё в отряде, но не идёт за Колей */
+  distract?: CompanionDistract;
   supplies: Record<string, number>;
 }
 
@@ -39,6 +53,17 @@ export interface Boar {
   /** Атакующий кабан (на одинокого Колю) */
   hostile?: boolean;
   retreating?: boolean;
+  /** Когда нанести урон, если не отогнали (performance.now) */
+  biteAt?: number;
+}
+
+/** Белка, перебегающая просеку */
+export interface Squirrel {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  life: number;
 }
 
 export interface LogEntry {
@@ -125,6 +150,9 @@ export class GameState {
   zombies: Companion[] = [];
   zombieFound = false;
   boars: Boar[] = [];
+  squirrels: Squirrel[] = [];
+  private squirrelCooldown = 0;
+  private squirrelSeenLog = false;
 
   restOpen = false;
   restFire = false;
@@ -150,6 +178,8 @@ export class GameState {
   private lastSwearAt = -Infinity;
   private lastVoiceKey = '';
   private forestSteps = 0;
+  /** Не терять снова сразу после воссоединения */
+  private lossCooldownSteps = 0;
   private aloneBoarCheckAt = 0;
   raining = false;
   private rainEndsAt = 0;
@@ -160,6 +190,8 @@ export class GameState {
   needBattleSfx: { hitBoss: boolean; hitKolya: boolean } | null = null;
   needAxeSfx: 'axe-brush' | 'axe-wood' | 'axe-defend' | null = null;
   needKickSfx = false;
+  needBurpSfx = false;
+  private lastSnackAt = -Infinity;
   needDogBark = false;
   needBoarAttackSfx = false;
   /** После ухода из лагеря не открывать диалог, пока не отойдёшь */
@@ -173,6 +205,16 @@ export class GameState {
   logs: LogEntry[] = [];
   lastEvent = 0;
   effectUntil = 0;
+  /** Пока рассудок на нуле — ломаная навигация */
+  sanityBroken = false;
+  /** Пять одинаковых «стрелок» компаса (радианы) */
+  sanityCompassAngles: number[] = [];
+  /** Фейковые метки на карте */
+  sanityFakeMarks: { x: number; y: number }[] = [];
+  /** Смещение курса HUD-стрелки */
+  sanityCourseBias = 0;
+  private sanityChaosAt = 0;
+  private sanityLieAt = 0;
   fartUntil = 0;
   canThrowUntil = 0;
   coughUntil = 0;
@@ -255,6 +297,7 @@ export class GameState {
     this.trail.push({ ...start });
     for (let i = 0; i < 24; i++) this.followTrail.push({ x: start.x, y: start.y });
 
+    const dogId = this.rng.pick([1, 2, 3]);
     this.party = [1, 2, 3].map((id) => ({
       id,
       name: `Спутник ${id}`,
@@ -262,7 +305,8 @@ export class GameState {
       y: start.y,
       rx: start.x - id,
       ry: start.y,
-      dog: id === 1,
+      dog: id === dogId,
+      speedMul: this.randomCompanionSpeed(),
       supplies: {},
     }));
     this.initPartySupplies();
@@ -467,11 +511,17 @@ export class GameState {
     this.log(`Коля: «${p}»`, true, p);
   }
 
+  private randomCompanionSpeed() {
+    return 1 + this.rng.range(-0.1, 0.1);
+  }
+
   initPartySupplies() {
     for (const m of this.party) m.supplies = {};
     let offset = 0;
     for (const id of SUPPLY_IDS) {
-      const n = Math.floor((this.initialInv[id] || 0) / balance.partySupplyDivisor);
+      let n = Math.floor((this.initialInv[id] || 0) / balance.partySupplyDivisor);
+      // Сникерсы и орехи у спутников — +30%
+      if (id === 'snickers' || id === 'nuts') n = Math.ceil(n * 1.3);
       for (let i = 0; i < n; i++) {
         const m = this.party[offset++ % this.party.length];
         m.supplies[id] = (m.supplies[id] || 0) + 1;
@@ -515,6 +565,18 @@ export class GameState {
     return received.join(', ');
   }
 
+  /** Клетка в пределах maxD от просеки */
+  private nearRoad(x: number, y: number, maxD = 2): boolean {
+    for (let dy = -maxD; dy <= maxD; dy++) {
+      for (let dx = -maxD; dx <= maxD; dx++) {
+        if (Math.hypot(dx, dy) > maxD + 0.01) continue;
+        const t = getTile(this.world, x + dx, y + dy);
+        if (t?.kind === 'road') return true;
+      }
+    }
+    return false;
+  }
+
   spawnZombies() {
     const { start, goal } = this.world.meta;
     // Один зомби на ~день пути (~12 км по карте)
@@ -522,16 +584,29 @@ export class GameState {
     const count = Math.max(1, Math.round(mapKm / 12));
     this.zombies = [];
     for (let z = 0; z < count; z++) {
-      let x = 0;
-      let y = 0;
-      for (let i = 0; i < 50; i++) {
-        x = this.rng.int(20, balance.mapSize - 20);
-        y = this.rng.int(20, balance.mapSize - 20);
-        const t = getTile(this.world, x, y);
-        const farStart = dist(x, y, start.x, start.y) > 28 + z * 10;
-        const farGoal = dist(x, y, goal.x, goal.y) > 22;
-        const farOthers = this.zombies.every((o) => dist(x, y, o.x, o.y) > 35);
-        if (t && t.kind !== 'water' && t.kind !== 'swamp' && farStart && farGoal && farOthers) break;
+      let x = Math.round((start.x + goal.x) / 2);
+      let y = Math.round((start.y + goal.y) / 2);
+      for (let i = 0; i < 120; i++) {
+        const cx = this.rng.int(20, balance.mapSize - 20);
+        const cy = this.rng.int(20, balance.mapSize - 20);
+        const t = getTile(this.world, cx, cy);
+        const farStart = dist(cx, cy, start.x, start.y) > 28 + z * 10;
+        const farGoal = dist(cx, cy, goal.x, goal.y) > 22;
+        const farOthers = this.zombies.every((o) => dist(cx, cy, o.x, o.y) > 35);
+        if (
+          t &&
+          t.kind !== 'water' &&
+          t.kind !== 'swamp' &&
+          !t.border &&
+          farStart &&
+          farGoal &&
+          farOthers &&
+          this.nearRoad(cx, cy, 2)
+        ) {
+          x = cx;
+          y = cy;
+          break;
+        }
       }
       this.zombies.push({
         id: 99 + z,
@@ -541,46 +616,101 @@ export class GameState {
         rx: x,
         ry: y,
         zombie: true,
+        speedMul: this.randomCompanionSpeed(),
         supplies: {},
       });
     }
     this.zombie = this.zombies[0] ?? null;
   }
 
-  speedMul(): number {
+  /** База по просеке: пустой 8 / 10 кг → 5 / макс → 2 км/ч */
+  packRoadSpeedKmh(): number {
     const w = this.weight;
     const empty = balance.backpackBaseKg;
-    // Пустой рюкзак — очень быстро; вес бьёт по скорости сильнее линейного
-    const load = Math.max(0, w - empty);
-    let s =
-      balance.speedAtEmpty /
-      (1 + balance.weightSpeedFactor * Math.pow(load, balance.weightSpeedPower));
-    // Чем меньше энергии — тем медленнее (плавно от полного до нуля)
+    const mid = balance.speedMidKg;
+    const max = balance.speedMaxKg;
+    const vEmpty = balance.speedKmhEmpty;
+    const vMid = balance.speedKmhMid;
+    const vMax = balance.speedKmhMax;
+    if (w <= empty) return vEmpty;
+    if (w <= mid) {
+      const t = (w - empty) / Math.max(0.01, mid - empty);
+      return vEmpty + (vMid - vEmpty) * t;
+    }
+    const t = Math.min(1, (w - mid) / Math.max(0.01, max - mid));
+    return vMid + (vMax - vMid) * t;
+  }
+
+  /** Итоговая скорость похода, км/ч */
+  hikeSpeedKmh(): number {
+    let s = this.packRoadSpeedKmh();
+    // Состояние: эталон — энергия ≥ половины запаса
     const eRatio = clamp(this.energy / balance.maxEnergy, 0, 1);
-    s *= 0.42 + 0.58 * Math.sqrt(eRatio);
+    if (eRatio < 0.5) s *= 0.55 + 0.45 * (eRatio / 0.5);
     if (this.stamina < 25) s *= 0.55 + this.stamina / 50;
     if (this.water < 25) s *= 0.75;
     if (this.wet > 50) s *= 0.85;
     if (this.raining && !this.inv.rain) s *= 0.9;
     if (this.darkness() > 0.6 && !this.hasAnyLight()) s *= 0.7;
-    // Сопротивление грунта и чащи
+
     const t = getTile(this.world, this.x, this.y);
+    const terrain = balance.terrainSpeedMul as Record<string, number>;
     if (t) {
-      if (t.kind === 'swamp') s *= 0.62;
-      else if (t.kind === 'water') s *= 0.55;
-      else if (t.kind === 'grass' && !t.foot) s *= 0.82;
-      else if (t.kind === 'road') s *= 1.08;
-      if (t.foot) s *= 0.95;
-      if (this.isThicket(t) || t.obj === 'bush' || t.obj === 'fern' || canSqueezeTree(t)) {
-        s *= balance.thicketSpeedMul;
+      if (t.kind === 'swamp') s *= terrain.swamp ?? 0.5;
+      else if (t.kind === 'water') s *= terrain.water ?? 0.42;
+      else if (t.kind === 'road') s *= terrain.road ?? 1;
+      else if (t.foot) s *= terrain.foot ?? 0.9;
+      else s *= terrain.grass ?? 0.78;
+
+      const thicket =
+        this.isThicket(t) || t.obj === 'bush' || t.obj === 'fern' || canSqueezeTree(t);
+      if (thicket) {
+        let thick = balance.thicketSpeedMul;
+        if (this.inv.shoe1) thick *= 1.2; // берцы лучше в буреломе
+        s *= thick;
       }
     }
-    if (this.inv.shoe0) s *= 1.08;
-    if (this.inv.shoe1) s *= 0.95;
-    if (this.inv.shoe2) s *= 0.9;
+
+    // Обувь: кроссовки быстры на сухом, сапоги — в мокром
+    if (this.inv.shoe0) {
+      if (t && (t.kind === 'swamp' || t.kind === 'water')) s *= 0.82;
+      else s *= 1.08;
+    } else if (this.inv.shoe2) {
+      if (t && (t.kind === 'swamp' || t.kind === 'water')) s *= 1.18;
+      else s *= 0.9;
+    } else if (this.inv.shoe1) {
+      s *= 0.97;
+    }
+
     if (this.injury > 20) s *= 1 - Math.min(0.45, this.injury / 180);
-    if (this.running) s *= 1.65;
-    return clamp(s, 0.18, 2.1);
+    if (this.running) s *= 1.55;
+    return clamp(s, 0.35, 12);
+  }
+
+  /** Относительный множитель для анимации (~1.0 при 5 км/ч) */
+  speedMul(): number {
+    return this.hikeSpeedKmh() / balance.speedKmhMid;
+  }
+
+  averageSpeedKmh(): number {
+    if (this.minutes < 0.05) return 0;
+    return this.stats.km / (this.minutes / 60);
+  }
+
+  currentSpeedKmh(): number {
+    const moving =
+      this.path.length > 0 ||
+      this.running ||
+      Math.hypot(this.x - this.rx, this.y - this.ry) > 0.05;
+    if (!moving || this.sleeping || this.restOpen || this.done) return 0;
+    return this.hikeSpeedKmh();
+  }
+
+  tripTimeLabel(): string {
+    const total = Math.max(0, Math.floor(this.minutes));
+    const h = Math.floor(total / 60);
+    const m = total % 60;
+    return `${h} ч ${String(m).padStart(2, '0')} мин`;
   }
 
   /** Не принимать новый шаг, пока визуально не дошли до текущей клетки */
@@ -709,7 +839,8 @@ export class GameState {
     this.phone = Math.max(0, this.phone - balance.phoneDrainPerCell * phoneMul);
     this.stats.km += balance.cellMeters / 1000;
     this.stats.steps = Math.round((this.stats.km * 1000) / balance.stepMeters);
-    this.minutes += balance.minutesPerCellBase / this.speedMul();
+    const kmh = Math.max(0.35, this.hikeSpeedKmh());
+    this.minutes += (balance.cellMeters / 1000) / (kmh / 60);
     this.addIrritation(thicket);
 
     const wetTerrain =
@@ -768,13 +899,15 @@ export class GameState {
     this.aloneBoarCheckAt = this.stats.steps;
     if (!this.rng.chance(balance.boarAttackChance)) return;
     const ang = this.rng.range(0, Math.PI * 2);
+    // Спаун сбоку и рывок К Коле (не от него)
     const attacker: Boar = {
-      x: this.rx + Math.cos(ang) * 2.2,
-      y: this.ry + Math.sin(ang) * 2.2,
-      vx: Math.cos(ang + Math.PI) * 1.8,
-      vy: Math.sin(ang + Math.PI) * 1.8,
-      life: 8,
+      x: this.rx + Math.cos(ang) * 2.4,
+      y: this.ry + Math.sin(ang) * 2.4,
+      vx: -Math.cos(ang) * 2.6,
+      vy: -Math.sin(ang) * 2.6,
+      life: 6,
       hostile: true,
+      biteAt: performance.now() + 1200,
     };
     this.boars.push(attacker);
     this.stats.boarCount++;
@@ -783,14 +916,23 @@ export class GameState {
     const defend = this.inv.axe ? '«Топор» (X) или «Действие» (E)' : '«Действие» (E)';
     const flash = this.darkness() >= 0.4 && this.phone > 0 ? ', вспышка (F)' : '';
     this.log(`Кабан бросился! ${defend}${flash}.`);
-    setTimeout(() => {
-      if (this.done || !attacker.hostile || !this.boars.includes(attacker)) return;
-      const bite = this.stamina * balance.boarAttackStaminaFrac;
-      this.stamina = Math.max(0, this.stamina - bite);
-      this.injury = clamp(this.injury + 10, 0, 100);
-      this.boars = this.boars.filter((b) => b !== attacker);
-      this.log(`Кабан отъел силы (−${Math.round(bite)}).`);
-    }, 1200);
+  }
+
+  private resolveHostileBoarBite(b: Boar) {
+    if (!b.hostile || this.done) return;
+    const bite = this.stamina * balance.boarAttackStaminaFrac;
+    this.stamina = Math.max(0, this.stamina - bite);
+    this.injury = clamp(this.injury + 10, 0, 100);
+    b.hostile = false;
+    b.retreating = true;
+    b.biteAt = undefined;
+    b.life = Math.min(b.life, 0.8);
+    const dx = b.x - this.rx;
+    const dy = b.y - this.ry;
+    const len = Math.hypot(dx, dy) || 1;
+    b.vx = (dx / len) * 3.5;
+    b.vy = (dy / len) * 3.5;
+    this.log(`Кабан отъел силы (−${Math.round(bite)}).`);
   }
 
   /** Вспышка телефона ночью отпугивает кабанов */
@@ -839,6 +981,62 @@ export class GameState {
     this.stamina = Math.max(0, this.stamina - 4);
     this.log('Отпинался от кабана!');
     return true;
+  }
+
+  /** Отпинать зомби — и свободного, и уже в группе */
+  kickZombie(): boolean {
+    if (this.restOpen || this.sleeping || this.done) return false;
+    const inParty = this.party.find(
+      (p) => p.zombie && Math.hypot(p.rx - this.rx, p.ry - this.ry) < 3.4,
+    );
+    const free = this.zombies.find((z) => dist(this.x, this.y, z.x, z.y) < 3.4);
+    const z = inParty || free;
+    if (!z) return false;
+
+    if (inParty) {
+      this.party = this.party.filter((p) => p.id !== z.id);
+      if (this.zombie?.id === z.id) this.zombieFound = false;
+    } else {
+      this.zombies = this.zombies.filter((o) => o.id !== z.id);
+    }
+
+    const ang = Math.atan2(z.y - this.ry, z.x - this.rx) || this.rng.range(0, Math.PI * 2);
+    z.x = this.rx + Math.cos(ang) * 5.5;
+    z.y = this.ry + Math.sin(ang) * 5.5;
+    z.rx = z.x;
+    z.ry = z.y;
+    z.speedMul = this.randomCompanionSpeed();
+    if (!this.zombies.some((o) => o.id === z.id)) this.zombies.push(z);
+    if (!this.zombie || this.zombie.id === z.id) this.zombie = z;
+
+    this.needKickSfx = true;
+    this.anim = 'chop';
+    this.animUntil = performance.now() + 420;
+    this.stamina = Math.max(0, this.stamina - 4);
+    this.log(inParty ? 'Отпинался от зомби — отвалил в чащу.' : 'Отпинался от зомби!');
+    return true;
+  }
+
+  /** Сам прибивается к группе в пределах 4 клеток; встаёт первым (ближе к Коле) */
+  private tryAbsorbZombies() {
+    for (const z of [...this.zombies]) {
+      if (dist(this.x, this.y, z.x, z.y) > 4) continue;
+      this.joinZombie(z);
+    }
+  }
+
+  private joinZombie(z: Companion) {
+    this.zombies = this.zombies.filter((o) => o.id !== z.id);
+    z.speedMul = z.speedMul || this.randomCompanionSpeed();
+    this.party = this.party.filter((p) => p.id !== z.id);
+    this.party.unshift(z);
+    if (!this.zombieFound || !this.zombie) {
+      this.zombie = z;
+      this.zombieFound = true;
+    }
+    this.stats.zombieJoined++;
+    this.log('Коля: «Это ещё кто такой?»', true, 'Это ещё кто такой?');
+    this.log('Турист-зомби ковыляет следом. Палатка волочится. Рассудок подтачивает.');
   }
 
   chopAhead(): boolean {
@@ -1001,7 +1199,9 @@ export class GameState {
       const step = Math.min(d, speed * dt);
       this.rx += (dx / d) * step;
       this.ry += (dy / d) * step;
-      this.anim = this.running ? 'walk' : this.stamina < 30 ? 'tired' : 'walk';
+      // Пока газы — поза пердежа даже в движении
+      if (performance.now() < this.fartUntil) this.anim = 'fart';
+      else this.anim = this.running ? 'walk' : this.stamina < 30 ? 'tired' : 'walk';
     } else {
       this.rx = this.x;
       this.ry = this.y;
@@ -1012,8 +1212,20 @@ export class GameState {
       }
       if (this.path.length && this.canAcceptStep()) {
         const next = this.path[0];
-        const mdx = Math.sign(next.x - this.x);
-        const mdy = Math.sign(next.y - this.y);
+        let mdx = Math.sign(next.x - this.x);
+        let mdy = Math.sign(next.y - this.y);
+        // Нулевой рассудок — иногда шаг в сторону
+        if (this.sanityBroken && (mdx || mdy) && this.rng.chance(0.12)) {
+          const dirs = [
+            [1, 0],
+            [-1, 0],
+            [0, 1],
+            [0, -1],
+          ].filter(([x, y]) => x !== mdx || y !== mdy);
+          const pick = this.rng.pick(dirs);
+          mdx = pick[0];
+          mdy = pick[1];
+        }
         if (mdx || mdy) {
           if (this.tryMove(mdx, mdy, false)) {
             if (this.x === next.x && this.y === next.y) this.path.shift();
@@ -1042,15 +1254,99 @@ export class GameState {
       if (this.followTrail.length > 80) this.followTrail.shift();
       for (let i = 0; i < this.party.length; i++) {
         const m = this.party[i];
-        const lag = 8 + i * 6;
+        if (m.distract) {
+          this.driftDistract(m, dt);
+          continue;
+        }
+        const spd = m.speedMul || 1;
+        const lag = Math.max(3, Math.round((8 + i * 6) / spd));
         const ti = Math.max(0, this.followTrail.length - 1 - lag);
         const target = this.followTrail[ti];
-        m.x += (target.x - m.x) * Math.min(1, dt * 3.5);
-        m.y += (target.y - m.y) * Math.min(1, dt * 3.5);
+        const pull = Math.min(1, dt * 3.5 * spd);
+        m.x += (target.x - m.x) * pull;
+        m.y += (target.y - m.y) * pull;
+      }
+    } else {
+      for (const m of this.party) {
+        if (m.distract) this.driftDistract(m, dt);
       }
     }
     this.syncCompanionVisuals(dt);
     this.tickFauna(dt);
+    // Зомби — сами; живых потеряшек только по E / верёвке
+    if (!this.sleeping && !this.restOpen && !this.done) this.tryAbsorbZombies();
+  }
+
+  private tickSanityBreak() {
+    if (this.sanity <= 0) {
+      if (!this.sanityBroken) this.beginSanityBreak();
+      else {
+        const now = performance.now();
+        if (now >= this.sanityLieAt) {
+          this.sanityLieAt = now + 220;
+          this.refreshSanityLies();
+        }
+      }
+      this.tickSanityChaos();
+    } else if (this.sanityBroken) {
+      this.clearSanityBreak(false);
+    }
+  }
+
+  private beginSanityBreak() {
+    this.sanityBroken = true;
+    const now = performance.now();
+    this.effectUntil = Math.max(this.effectUntil, now + 30_000);
+    this.rollSanityLies();
+    this.sanityLieAt = now + 220;
+    this.sanityChaosAt = now + 4000;
+    this.log('Рассудок сдал. Теперь решения принимает лес.');
+    this.swear('Рассудок — лишний груз. Выкинь.');
+  }
+
+  private clearSanityBreak(silent: boolean) {
+    this.sanityBroken = false;
+    this.sanityCompassAngles = [];
+    this.sanityFakeMarks = [];
+    this.sanityCourseBias = 0;
+    if (!silent) this.log('Голова проясняется. Стрелки снова имеют смысл.');
+  }
+
+  private rollSanityLies() {
+    const N = balance.mapSize;
+    this.sanityCompassAngles = Array.from({ length: 5 }, () => this.rng.range(0, Math.PI * 2));
+    this.sanityFakeMarks = Array.from({ length: 4 }, () => ({
+      x: this.rng.int(2, N - 3),
+      y: this.rng.int(2, N - 3),
+    }));
+    this.sanityCourseBias = this.rng.range(-1.1, 1.1);
+  }
+
+  private refreshSanityLies() {
+    // Медленный дрейф «ложных» направлений, чтобы компас не замирал
+    for (let i = 0; i < this.sanityCompassAngles.length; i++) {
+      this.sanityCompassAngles[i] =
+        (this.sanityCompassAngles[i] + this.rng.range(-0.02, 0.02) + Math.PI * 2) % (Math.PI * 2);
+    }
+    this.sanityCourseBias += this.rng.range(-0.03, 0.03);
+    if (Math.abs(this.sanityCourseBias) > 1.4) this.sanityCourseBias *= 0.85;
+  }
+
+  private tickSanityChaos() {
+    const now = performance.now();
+    if (now < this.sanityChaosAt) return;
+    this.sanityChaosAt = now + this.rng.range(5500, 12000);
+    this.rage = clamp(this.rage + this.rng.range(4, 10), 0, 100);
+    this.swear();
+    // Иногда сбивает маршрут / пинает ближайшего зомби «от нервов»
+    if (this.rng.chance(0.45) && this.path.length) {
+      this.path = [];
+      this.running = false;
+      this.followBudget = 0;
+      this.log('Шаг не туда. Ноги сами решают.');
+    } else if (this.rng.chance(0.35)) {
+      this.kickZombie();
+    }
   }
 
   /** Кабаны / собака / зомби-санity — всегда, даже во время рубки */
@@ -1058,6 +1354,7 @@ export class GameState {
     if (this.party.some((p) => p.zombie)) {
       this.sanity = Math.max(0, this.sanity - balance.zombieSanityDrainPerSec * dt);
     }
+    this.tickSanityBreak();
     const dogOwner = this.party.find((p) => p.dog && !p.zombie);
     if (dogOwner && this.boars.length) {
       let chased: Boar | null = null;
@@ -1080,7 +1377,24 @@ export class GameState {
     }
     if (this.dogChase && performance.now() > this.dogChase.until) this.dogChase = null;
 
+    const now = performance.now();
     for (const b of this.boars) {
+      // Атакующий держит курс на Колю, пока не отогнали
+      if (b.hostile && !b.retreating) {
+        const dx = this.rx - b.x;
+        const dy = this.ry - b.y;
+        const d = Math.hypot(dx, dy) || 1;
+        const rush = 2.8;
+        b.vx = (dx / d) * rush;
+        b.vy = (dy / d) * rush;
+        if (b.biteAt != null && now >= b.biteAt) {
+          this.resolveHostileBoarBite(b);
+        } else if (d < 0.85) {
+          // Догнали в упор — кусь сразу
+          this.resolveHostileBoarBite(b);
+        }
+      }
+
       b.x += b.vx * dt;
       b.y += b.vy * dt;
       b.life -= dt;
@@ -1105,14 +1419,115 @@ export class GameState {
           }
           b.vx += nx * 1.2;
           b.vy += ny * 1.2;
-          if (body === bodies[0] && b.hostile && this.rng.chance(0.08 * dt * 60)) {
-            this.injury = clamp(this.injury + 6, 0, 100);
-            this.stamina = Math.max(0, this.stamina - 4);
-          }
         }
       }
     }
     this.boars = this.boars.filter((b) => b.life > 0);
+    this.tickSquirrels(dt);
+  }
+
+  private isWetTile(x: number, y: number): boolean {
+    const t = getTile(this.world, Math.round(x), Math.round(y));
+    return !t || t.kind === 'water' || t.kind === 'swamp';
+  }
+
+  /** Белки после 5 грибов; чем больше грибов — тем чаще перебегают просеку */
+  private tickSquirrels(dt: number) {
+    for (const s of this.squirrels) {
+      const nx = s.x + s.vx * dt;
+      const ny = s.y + s.vy * dt;
+      if (this.isWetTile(nx, ny)) {
+        // Не лезут в воду — разворот вдоль берега или конец пробежки
+        s.vx *= -1;
+        s.vy *= -1;
+        s.life = Math.min(s.life, 0.45);
+        continue;
+      }
+      s.x = nx;
+      s.y = ny;
+      s.life -= dt;
+    }
+    this.squirrels = this.squirrels.filter((s) => s.life > 0);
+
+    if (this.fungi < 5 || this.done || this.sleeping || this.restOpen) return;
+    this.squirrelCooldown = Math.max(0, this.squirrelCooldown - dt);
+    if (this.squirrelCooldown > 0 || this.squirrels.length >= 3) return;
+
+    // База после 5-го гриба, дальше растёт
+    const excess = this.fungi - 4;
+    const chancePerSec = Math.min(0.55, 0.035 + excess * 0.028);
+    if (!this.rng.chance(chancePerSec * dt)) return;
+
+    if (!this.trySpawnSquirrel()) return;
+    this.squirrelCooldown = Math.max(2.5, 14 - excess * 0.55);
+  }
+
+  private trySpawnSquirrel(): boolean {
+    // Ищем клетку просеки рядом с Колей
+    const roads: { x: number; y: number }[] = [];
+    for (let dy = -10; dy <= 10; dy++) {
+      for (let dx = -10; dx <= 10; dx++) {
+        if (Math.hypot(dx, dy) < 3.5 || Math.hypot(dx, dy) > 11) continue;
+        const t = getTile(this.world, this.x + dx, this.y + dy);
+        if (t?.kind === 'road' && this.inSight(t.x, t.y)) roads.push({ x: t.x, y: t.y });
+      }
+    }
+    if (!roads.length) {
+      for (let dy = -8; dy <= 8; dy++) {
+        for (let dx = -8; dx <= 8; dx++) {
+          const t = getTile(this.world, this.x + dx, this.y + dy);
+          if (t?.kind === 'road') roads.push({ x: t.x, y: t.y });
+        }
+      }
+    }
+    if (!roads.length) return false;
+
+    // Несколько попыток: сухой старт и сухой путь через просеку
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const road = this.rng.pick(roads);
+      const nRoad =
+        (getTile(this.world, road.x + 1, road.y)?.kind === 'road' ? 1 : 0) +
+        (getTile(this.world, road.x - 1, road.y)?.kind === 'road' ? 1 : 0);
+      let acrossX = 0;
+      let acrossY = 0;
+      if (nRoad >= 1) {
+        acrossX = 0;
+        acrossY = this.rng.chance(0.5) ? 1 : -1;
+      } else {
+        acrossX = this.rng.chance(0.5) ? 1 : -1;
+        acrossY = 0;
+      }
+      const startDist = 2.2 + this.rng.range(0, 1.2);
+      const sx = road.x - acrossX * startDist + this.rng.range(-0.3, 0.3);
+      const sy = road.y - acrossY * startDist + this.rng.range(-0.3, 0.3);
+      if (this.isWetTile(sx, sy)) continue;
+      // Проверяем коридор через просеку на сушу
+      let wetPath = false;
+      for (let i = 0; i <= 5; i++) {
+        const px = sx + acrossX * (startDist * 2 * (i / 5));
+        const py = sy + acrossY * (startDist * 2 * (i / 5));
+        if (this.isWetTile(px, py)) {
+          wetPath = true;
+          break;
+        }
+      }
+      if (wetPath) continue;
+
+      const speed = 3.4 + this.rng.range(0, 1.4);
+      this.squirrels.push({
+        x: sx,
+        y: sy,
+        vx: acrossX * speed,
+        vy: acrossY * speed,
+        life: 3.2 + this.rng.range(0, 1.2),
+      });
+      if (!this.squirrelSeenLog) {
+        this.squirrelSeenLog = true;
+        this.log('Рыжая белка метнулась через просеку. После грибов лес оживает…');
+      }
+      return true;
+    }
+    return false;
   }
 
   private syncCompanionVisuals(dt: number) {
@@ -1137,11 +1552,15 @@ export class GameState {
 
     for (let i = 0; i < this.party.length; i++) {
       const m = this.party[i];
-      const lag = 6 + i * 5;
+      if (m.distract) {
+        this.stepDistract(m);
+        continue;
+      }
+      const spd = m.speedMul || 1;
+      const lag = Math.max(2, Math.round((6 + i * 5) / spd));
       const idx = Math.max(0, this.followTrail.length - 1 - lag);
       const target = this.followTrail[idx] || { x: this.rx, y: this.ry };
-      // Плавно тянем логическую позицию к точке следа
-      const pull = 0.45;
+      const pull = 0.45 * spd;
       m.x = m.x + (target.x - m.x) * pull;
       m.y = m.y + (target.y - m.y) * pull;
       // Не обгонять Колю
@@ -1152,54 +1571,233 @@ export class GameState {
     }
 
     const t = getTile(this.world, this.x, this.y);
-    if (!this.party.length || !t || t.kind !== 'grass' || t.foot) return;
-    // Сбои GPS и кабаны не обнуляют риск отставания. Ночью и на бегу потеряться проще.
+    if (this.lossCooldownSteps > 0) this.lossCooldownSteps--;
+    // Уже есть отвлечённый — не запускаем второго
+    if (this.party.some((p) => p.distract)) return;
+
+    const canLose = this.party.filter((p) => !p.zombie && !p.distract);
+    if (!canLose.length || !t) return;
+    const inForest = t.kind === 'grass' && !t.foot;
+    const onTrail = !!t.foot && t.kind !== 'road';
+    if (!inForest && !onTrail) {
+      this.forestSteps = 0;
+      return;
+    }
+    if (this.lossCooldownSteps > 0) return;
+
     this.forestSteps++;
-    if (this.forestSteps < 10) return;
-    if (this.forestSteps < 30 && !this.rng.chance(0.08 + this.darkness() * 0.06 + (this.running ? 0.08 : 0))) return;
+    const minSteps = inForest ? 6 : 14;
+    if (this.forestSteps < minSteps) return;
+    const pLose =
+      (inForest ? 0.16 : 0.05) +
+      this.darkness() * 0.08 +
+      (this.running ? 0.1 : 0) +
+      (this.party.length > 2 ? 0.03 : 0);
+    const forced = inForest && this.forestSteps >= 22;
+    if (!forced && !this.rng.chance(pLose)) return;
+
     this.forestSteps = 0;
-    const m = this.party.pop()!;
-    const behind = this.trail[Math.max(0, this.trail.length - 5)];
-    m.x = m.rx = behind.x;
-    m.y = m.ry = behind.y;
-    m.lostArea = {
-      x: behind.x + this.rng.range(-4, 4),
-      y: behind.y + this.rng.range(-4, 4),
-      r: 5 + this.rng.range(0, 4),
-    };
+    this.beginDistract(canLose[canLose.length - 1]);
+  }
+
+  private beginDistract(m: Companion) {
+    const hx = this.heading.x || 1;
+    const hy = this.heading.y || 0;
+    const side = this.rng.chance(0.5) ? 1 : -1;
+    const roll = this.rng.next();
+    let kind: DistractKind = 'wander';
+    if (roll < 0.28) kind = 'look';
+    else if (roll < 0.55) kind = 'wrong';
+    else if (roll < 0.78) kind = 'stuck';
+    else kind = 'wander';
+
+    let tx = m.x;
+    let ty = m.y;
+    if (kind === 'look') {
+      tx = m.x + hy * side * this.rng.range(1.2, 2.2);
+      ty = m.y - hx * side * this.rng.range(1.2, 2.2);
+    } else if (kind === 'wrong') {
+      // Назад и вбок — явно не за Колей
+      tx = m.x - hx * this.rng.range(3, 6) + hy * side * this.rng.range(2, 5);
+      ty = m.y - hy * this.rng.range(3, 6) - hx * side * this.rng.range(2, 5);
+    } else if (kind === 'stuck') {
+      const tree = this.findNearbyTree(m.x, m.y, 4) || {
+        x: m.x + hy * side * 2,
+        y: m.y - hx * side * 2,
+      };
+      tx = tree.x;
+      ty = tree.y;
+    } else {
+      tx = m.x - hx * this.rng.range(2, 4) + hy * side * this.rng.range(3, 6);
+      ty = m.y - hy * this.rng.range(2, 4) - hx * side * this.rng.range(3, 6);
+    }
+    tx = clamp(tx, 2, balance.mapSize - 3);
+    ty = clamp(ty, 2, balance.mapSize - 3);
+    m.distract = { kind, steps: 0, tx, ty };
+
+    const line =
+      kind === 'look'
+        ? `${m.name} засмотрелся в сторону и сбавил шаг.`
+        : kind === 'wrong'
+          ? `${m.name} свернул не туда.`
+          : kind === 'stuck'
+            ? `${m.name} полез между деревьями и застрял.`
+            : `${m.name} отвлёкся и ушёл с тропы.`;
+    this.log(line);
+  }
+
+  private findNearbyTree(x: number, y: number, r: number): { x: number; y: number } | null {
+    let best: { x: number; y: number } | null = null;
+    let bestD = r + 1;
+    const cx = Math.round(x);
+    const cy = Math.round(y);
+    for (let dy = -r; dy <= r; dy++) {
+      for (let dx = -r; dx <= r; dx++) {
+        const t = getTile(this.world, cx + dx, cy + dy);
+        if (!t || t.obj !== 'tree' || t.cleared) continue;
+        const d = Math.hypot(dx, dy);
+        if (d < bestD) {
+          bestD = d;
+          best = { x: t.x, y: t.y };
+        }
+      }
+    }
+    return best;
+  }
+
+  /** Плавное движение отвлечённого между шагами */
+  private driftDistract(m: Companion, dt: number) {
+    const d = m.distract;
+    if (!d) return;
+    if (d.kind === 'stuck' && d.steps >= 2) {
+      // Топчется у дерева
+      m.x += Math.sin(performance.now() / 280 + m.id) * 0.01;
+      m.y += Math.cos(performance.now() / 310 + m.id) * 0.01;
+      return;
+    }
+    if (d.kind === 'look' && d.steps < 3) return;
+    const spd = (d.kind === 'wrong' ? 1.6 : 1.15) * (m.speedMul || 1);
+    const dx = d.tx - m.x;
+    const dy = d.ty - m.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const step = Math.min(len, spd * dt);
+    m.x += (dx / len) * step;
+    m.y += (dy / len) * step;
+  }
+
+  private stepDistract(m: Companion) {
+    const d = m.distract;
+    if (!d) return;
+    d.steps++;
+
+    if (d.kind === 'look' && d.steps === 3) {
+      // После паузы — уходит вбок
+      d.kind = 'wander';
+      const hx = this.heading.x || 1;
+      const hy = this.heading.y || 0;
+      const side = this.rng.chance(0.5) ? 1 : -1;
+      d.tx = clamp(m.x - hx * 4 + hy * side * 4, 2, balance.mapSize - 3);
+      d.ty = clamp(m.y - hy * 4 - hx * side * 4, 2, balance.mapSize - 3);
+      this.log(`${m.name} так и не догнал отряд.`);
+    }
+
+    if (d.kind === 'stuck') {
+      const tree = getTile(this.world, Math.round(d.tx), Math.round(d.ty));
+      if (tree?.obj === 'tree' && !tree.cleared && dist(m.x, m.y, d.tx, d.ty) < 1.2) {
+        m.x = d.tx * 0.3 + m.x * 0.7;
+        m.y = d.ty * 0.3 + m.y * 0.7;
+        if (d.steps === 4) this.log(`${m.name} вязнет в ветках. «Подождите!»`);
+      } else if (d.steps >= 3) {
+        // Не дошёл до дерева — всё равно «застрял» на месте
+        d.tx = m.x;
+        d.ty = m.y;
+      }
+    } else if (d.kind !== 'look') {
+      // Подшагиваем к цели каждый ход Коли
+      const dx = Math.sign(d.tx - m.x);
+      const dy = Math.sign(d.ty - m.y);
+      if (dx || dy) {
+        m.x += dx * 0.85;
+        m.y += dy * 0.85;
+      }
+      // Иногда меняет направление ещё раз
+      if (d.steps === 5 && this.rng.chance(0.55)) {
+        const side = this.rng.chance(0.5) ? 1 : -1;
+        d.tx = clamp(m.x + side * this.rng.range(3, 5), 2, balance.mapSize - 3);
+        d.ty = clamp(m.y + this.rng.range(-4, 4), 2, balance.mapSize - 3);
+        this.log(`${m.name} снова свернул — уже не видать.`);
+      }
+    }
+
+    const dKolya = dist(this.x, this.y, m.x, m.y);
+    // Застрял — остаётся на месте; потеря, когда отряд ушёл
+    if (d.kind === 'stuck') {
+      if (d.steps >= 5 && dKolya > 3.2) this.finalizeLost(m);
+      return;
+    }
+    // Ушёл в сторону / из виду → потеря на текущей клетке (без телепорта)
+    if (dKolya > 5.8 || d.steps >= 12) this.finalizeLost(m);
+  }
+
+  private finalizeLost(m: Companion) {
+    if (!this.party.some((p) => p.id === m.id)) return;
+    const wasStuck = m.distract?.kind === 'stuck';
+    delete m.distract;
+    this.party = this.party.filter((p) => p.id !== m.id);
+    // Остаётся где отстал / застрял — без скачка по карте
+    m.rx = m.x;
+    m.ry = m.y;
+    const lx = Math.round(m.x);
+    const ly = Math.round(m.y);
+    m.lostArea = { x: lx, y: ly, r: wasStuck ? 2 + this.rng.range(0, 2) : 4 + this.rng.range(0, 3) };
     this.lost.push(m);
     this.stats.lossCount++;
-    this.log(`${m.name} отстал в чаще. Вернитесь по следу и нажмите E или используйте верёвку.`);
+    this.log(
+      wasStuck
+        ? `${m.name} так и остался в чаще. Подойдите и нажмите E (или верёвка).`
+        : `${m.name} пропал из виду. Подойдите и нажмите E (или верёвка).`,
+    );
+  }
+
+  private reuniteCompanion(m: Companion, byRope: boolean) {
+    this.lost = this.lost.filter((l) => l.id !== m.id);
+    this.party = this.party.filter((p) => p.id !== m.id);
+    delete m.distract;
+    this.party.unshift(m);
+    this.stats.reunions++;
+    this.lossCooldownSteps = 18;
+    this.forestSteps = 0;
+    this.log(
+      byRope ? `Вытащили ${m.name} верёвкой.` : `${m.name} снова с отрядом.`,
+      true,
+      'О! Живой!',
+    );
   }
 
   recoverParty(forceNear = false, ropeReach = false): boolean {
     const reach = ropeReach && this.inv.rope ? 7.5 : forceNear ? 2.5 : 1.8;
+    // Отвлечённый / застрявший ещё в «партии» — тоже только по E
+    for (const m of this.party) {
+      if (!m.distract) continue;
+      if (dist(this.x, this.y, m.x, m.y) > reach) continue;
+      delete m.distract;
+      this.party = this.party.filter((p) => p.id !== m.id);
+      this.party.unshift(m);
+      this.lossCooldownSteps = 14;
+      this.forestSteps = 0;
+      this.log(`${m.name} снова с отрядом.`, true, 'О! Живой!');
+      return true;
+    }
     for (const m of [...this.lost]) {
       if (dist(this.x, this.y, m.x, m.y) <= reach) {
-        this.lost = this.lost.filter((l) => l.id !== m.id);
-        this.party.push(m);
-        this.stats.reunions++;
-        this.log(
-          ropeReach && this.inv.rope
-            ? `Вытащили ${m.name} верёвкой.`
-            : `Нашли ${m.name}.`,
-          true,
-          'О! Живой!',
-        );
+        this.reuniteCompanion(m, !!(ropeReach && this.inv.rope));
         return true;
       }
     }
+    // Свободный зомби рядом — тоже можно взять по E (автоjoin отдельно)
     for (const z of [...this.zombies]) {
       if (dist(this.x, this.y, z.x, z.y) > 2.2) continue;
-      this.zombies = this.zombies.filter((o) => o.id !== z.id);
-      this.party.push(z);
-      if (z === this.zombie || !this.zombieFound) {
-        this.zombie = z;
-        this.zombieFound = true;
-      }
-      this.stats.zombieJoined++;
-      this.log('Коля: «Это ещё кто такой?»', true, 'Это ещё кто такой?');
-      this.log('Турист-зомби ковыляет следом. Палатка волочится. Рассудок подтачивает.');
+      this.joinZombie(z);
       return true;
     }
     return false;
@@ -1346,6 +1944,18 @@ export class GameState {
     this.reveal();
   }
 
+  /** Два перекуса за 2 секунды → отрыжка */
+  afterSnack() {
+    const now = performance.now();
+    if (now - this.lastSnackAt < 2000) {
+      this.needBurpSfx = true;
+      this.anim = 'cough';
+      this.animUntil = now + 500;
+      this.log('Коля рыгнул.');
+    }
+    this.lastSnackAt = now;
+  }
+
   eatOnMove(): boolean {
     if (this.inv.snickers) {
       this.inv.snickers--;
@@ -1354,6 +1964,7 @@ export class GameState {
       this.anim = 'eat';
       this.animUntil = performance.now() + 400;
       this.log('Сникерс. +245 ккал.');
+      this.afterSnack();
       if (!this.inv.snickers) {
         if (this.rage > 60) this.swear('Сникерсы кончились. Вот блин!');
         else this.log('Сникерсы кончились.');
@@ -1363,9 +1974,11 @@ export class GameState {
     if (this.inv.nuts) {
       this.inv.nuts--;
       this.energy = Math.min(balance.maxEnergy, this.energy + 600);
+      this.stats.snacks++;
       this.anim = 'eat';
       this.animUntil = performance.now() + 400;
       this.log('Орехи. +600 ккал.');
+      this.afterSnack();
       return true;
     }
     if (this.inv.stew) this.log('На ходу нечего есть. Тушёнка — на привале (R).');
@@ -1564,9 +2177,10 @@ export class GameState {
     }
 
     if (this.rng.chance(balance.hallucinationChance)) {
-      this.effectUntil = performance.now() + 8000;
+      this.effectUntil = Math.max(this.effectUntil, performance.now() + 8000);
       this.sanity = Math.max(0, this.sanity - 8);
       this.log('Странные видения: огромные бобры в тумане...');
+      this.tickSanityBreak();
     }
     return near;
   }
@@ -1637,6 +2251,7 @@ export class GameState {
       this.rage = 0;
       this.effectUntil = 0;
       this.fartUntil = 0;
+      if (this.sanityBroken) this.clearSanityBreak(true);
       this.sleeping = false;
       this.stats.sleepCount++;
       this.anim = 'idle';
@@ -1758,6 +2373,14 @@ export class GameState {
   interact(): string | null {
     if (this.done) return null;
     if (this.kickBoar()) return 'boar';
+    // Гриб рядом + зомби в группе → есть гриб, а не пинать зомби
+    const mushNear = this.nearObj('mushroom', 2.5);
+    const zombieInParty = this.party.some((p) => p.zombie);
+    if (mushNear && zombieInParty) {
+      this.eatMushroom();
+      return mushNear.obj ? null : 'mushroom';
+    }
+    if (this.kickZombie()) return 'zombie';
     const { goal, camp } = this.world.meta;
     if (dist(this.x, this.y, goal.x, goal.y) <= 3) {
       this.finish();
@@ -1772,10 +2395,9 @@ export class GameState {
       this.campTradeDone = false;
       return 'camp';
     }
-    const mush = this.nearObj('mushroom', 2.5);
-    if (mush) {
+    if (mushNear) {
       this.eatMushroom();
-      return mush.obj ? null : 'mushroom';
+      return mushNear.obj ? null : 'mushroom';
     }
     return null;
   }
@@ -2035,6 +2657,7 @@ export class GameState {
     this.sanity = clamp(this.sanity + 12, 0, 100);
     this.fartUntil = 0;
     this.effectUntil = 0;
+    if (this.sanity > 0 && this.sanityBroken) this.clearSanityBreak(true);
     this.kolyaFightHp = clamp(this.kolyaFightHp + 25, 0, 100);
     this.log(
       healed > 0

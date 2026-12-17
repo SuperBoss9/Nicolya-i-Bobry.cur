@@ -201,8 +201,9 @@ function generateOnce(seed: number): WorldData {
     const b = offset(a, rng.range(-62, 62), rng.range(59, 115));
     const middle = offset({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, rng.range(16, 28), rng.range(-12, 12));
     const river = curve([a, middle, offset(middle, rng.range(-39, -21), rng.range(12, 26)), b]);
-    paintBand(tiles, river, 1.2 + i * 0.18, (t, d) => {
-      if (t.kind !== 'road') bodyOfWater(t, t.deep || d < 0.72, true);
+    // Шире русло — иначе реку перекрывает вид болот и кажется «зелёной тропой»
+    paintBand(tiles, river, 2.05 + i * 0.22, (t, d) => {
+      if (t.kind !== 'road') bodyOfWater(t, t.deep || d < 1.05, true);
     });
     wetlands.push(middle, a, b);
   }
@@ -217,6 +218,18 @@ function generateOnce(seed: number): WorldData {
     const span = Math.max(rx, ry) * 1.2;
     box(tiles, center.x - span, center.y - span, center.x + span, center.y + span, (t) => {
       if (t.kind !== 'grass') return;
+      // Не маскировать реку болотной «оливковой» лентой вдоль русла
+      let nearRiver = false;
+      for (let dy = -2; dy <= 2 && !nearRiver; dy++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          const n = tiles[idx(t.x + dx, t.y + dy)];
+          if (n?.river || n?.kind === 'water') {
+            nearRiver = true;
+            break;
+          }
+        }
+      }
+      if (nearRiver) return;
       const x = t.x - center.x;
       const y = t.y - center.y;
       const r = Math.hypot((x * co - y * si) / rx, (x * si + y * co) / ry);

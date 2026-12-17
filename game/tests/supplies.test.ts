@@ -12,8 +12,10 @@ describe('companion supplies', () => {
     const g = new GameState(42, 9, inv);
     const avail = g.partyAvailable();
     const total = Object.values(avail).reduce((a, b) => a + b, 0);
-    expect(total).toBe(6); // 3+1+1+1
-    expect(avail.snickers).toBe(3);
+    // snickers/nuts +30%: 3→4, 1→2; stew/water без буста
+    expect(total).toBe(8); // 4+1+2+1
+    expect(avail.snickers).toBe(4);
+    expect(avail.nuts).toBe(2);
     expect(avail.stew).toBe(1);
   });
 

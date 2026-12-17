@@ -78,7 +78,7 @@ export class MapRenderer {
         let col = '#1a261c';
         if (t.border) col = '#0a1a0c';
         else if (t.kind === 'road') col = '#7a6a4e';
-        else if (t.kind === 'water' || t.river) col = t.river ? '#1a6a9a' : '#2a88b0';
+        else if (t.kind === 'water' || t.river) col = t.river ? '#2f7aa0' : '#3a6f8e';
         else if (t.kind === 'swamp') col = t.v > 0.4 ? '#54757a' : '#405a63';
         else {
           // Лес по плотности — зелень, не путать с болотом
@@ -194,6 +194,19 @@ export class MapRenderer {
         Math.PI * 2,
       );
       ctx.fill();
+    }
+
+    // Ложные метки при нулевом рассудке
+    if (g.sanityBroken) {
+      for (const m of g.sanityFakeMarks) {
+        ctx.fillStyle = '#c9b36a88';
+        ctx.strokeStyle = '#c9b36acc';
+        ctx.lineWidth = Math.max(1, s * 0.12);
+        ctx.beginPath();
+        ctx.arc(ox + (m.x + 0.5) * s, oy + (m.y + 0.5) * s, Math.max(3, s * 0.4), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
     }
 
     // GPS

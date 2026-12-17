@@ -2,7 +2,7 @@ import { createSetupUI } from './ui/SetupUI';
 import { MapRenderer } from './ui/MapRenderer';
 import { bearing, clockDirection, drawDial } from './ui/Compass';
 import { GameState } from './game/GameState';
-import { ForestScene, tileToWorld } from './rendering/ForestScene';
+import { ForestScene, tileToWorld, CELL } from './rendering/ForestScene';
 import { AudioManager } from './audio/AudioManager';
 import {
   ITEMS,
@@ -15,6 +15,7 @@ import {
 import { getTile } from './world/WorldGenerator';
 import { fmt } from './utils/math';
 import phrases from '../config/phrases.json';
+import balance from '../config/balance.json';
 import * as THREE from 'three';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -119,9 +120,7 @@ function updateHUD() {
   $('hudPhone').textContent = Math.round(g.phone) + '%';
   $('hudWeight').textContent = g.weight.toFixed(2) + ' кг';
   $('hudParty').textContent = String(g.party.length);
-  $('hudKm').textContent = g.stats.km.toFixed(2);
-  $('hudPoints').textContent = String(g.stats.points);
-  $('hudVis').textContent = g.visibility().toFixed(1);
+  $('hudVis').textContent = String(Math.round(g.visibility() * balance.cellMeters));
   const raining = g.raining;
   $('hudRain').classList.toggle('hidden', !raining);
   $('rainOverlay').classList.toggle('hidden', !raining);
@@ -154,11 +153,12 @@ function updateHUD() {
 
   $('statSteps').textContent = fmt(g.stats.steps);
   $('statKm').textContent = g.stats.km.toFixed(2) + ' км';
+  $('statAvgSpeed').textContent = g.averageSpeedKmh().toFixed(1) + ' км/ч';
+  $('statCurSpeed').textContent = g.currentSpeedKmh().toFixed(1) + ' км/ч';
+  $('statTripTime').textContent = g.tripTimeLabel();
   $('statBurn').textContent = fmt(g.stats.burn);
   $('statPoints').textContent = String(g.stats.points);
   $('statParty').textContent = g.party.length + ' чел.';
-  const visM = Math.round(g.visibility() * 28);
-  $('statVis').textContent = visM + ' м';
 
   const journal = $('journal');
   journal.innerHTML = g.logs
@@ -280,6 +280,10 @@ function frame(now: number) {
     game.needKickSfx = false;
     audio.effect('kick');
   }
+  if (game.needBurpSfx) {
+    game.needBurpSfx = false;
+    audio.effect('burp');
+  }
   if (game.stats.cleared > lastClearedCount) {
     lastClearedCount = game.stats.cleared;
     const near = getTile(game.world, game.x, game.y);
@@ -321,7 +325,8 @@ function frame(now: number) {
     const dy = game.plannedDest.y - game.ry;
     const screenRight = dx - dy;
     const screenUp = -dx - dy;
-    const screenAng = Math.atan2(screenRight, screenUp);
+    let screenAng = Math.atan2(screenRight, screenUp);
+    if (game.sanityBroken) screenAng += game.sanityCourseBias;
     const yawDeg = ((scene?.camYaw ?? 0) * 180) / Math.PI;
     compass.classList.remove('hidden');
     arrow.style.transform = `rotate(${(screenAng * 180) / Math.PI - yawDeg}deg)`;
@@ -347,6 +352,7 @@ function frame(now: number) {
 
   scene.update(game, dt, now);
   scene.render();
+  updateMapScale();
 
   if (mapOpen && mapUi) {
     mapUi.resize();
@@ -454,12 +460,101 @@ function closeCompass() {
   show($('compassOverlay'), false);
 }
 
+/** Картографическая линейка: правый край фиксирован, рост влево от zoom */
+function updateMapScale() {
+  if (!scene) return;
+  const canvas = $<HTMLCanvasElement>('mapScaleCanvas');
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const view = $('view');
+  const cssH = 28;
+  const pad = 4;
+
+  // Высота ортокамеры = zoom (world units); 1 клетка = CELL wu = cellMeters
+  const viewH = Math.max(1, view.clientHeight);
+  const metersPerPx = (scene.zoom * (balance.cellMeters / CELL)) / viewH;
+  const candidates = [20, 25, 50, 100, 200, 250, 500, 1000, 2000];
+  let meters = 100;
+  let barPx = meters / metersPerPx;
+  for (const c of candidates) {
+    const px = c / metersPerPx;
+    if (px >= 56 && px <= 132) {
+      meters = c;
+      barPx = px;
+    }
+  }
+  if (barPx < 56 || barPx > 132) {
+    const targetM = 100 * metersPerPx;
+    meters = candidates.reduce((best, c) =>
+      Math.abs(c - targetM) < Math.abs(best - targetM) ? c : best,
+    );
+    barPx = Math.min(140, Math.max(48, meters / metersPerPx));
+  }
+
+  const cssW = Math.ceil(barPx + pad * 2);
+  const dpr = Math.min(2, devicePixelRatio || 1);
+  canvas.style.width = `${cssW}px`;
+  canvas.style.height = `${cssH}px`;
+  if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+
+  // Правый край линейки у правого края журнала; удлинение — влево
+  const x1 = cssW - pad;
+  const x0 = x1 - barPx;
+  const y = 16;
+  const segments = 4;
+  const segW = barPx / segments;
+  ctx.fillStyle = '#d8dcc8';
+  ctx.font = '600 11px Manrope, Segoe UI, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'bottom';
+  const label = meters >= 1000 ? `${(meters / 1000).toFixed(meters % 1000 ? 1 : 0)} км` : `${meters} м`;
+  ctx.fillText(label, (x0 + x1) / 2, y - 4);
+
+  for (let i = 0; i < segments; i++) {
+    ctx.fillStyle = i % 2 === 0 ? '#e8ecd8' : '#1a221c';
+    ctx.fillRect(x0 + i * segW, y, segW, 6);
+  }
+  ctx.strokeStyle = '#c4c6ac';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x0, y, barPx, 6);
+  ctx.beginPath();
+  ctx.moveTo(x0, y);
+  ctx.lineTo(x0, y + 9);
+  ctx.moveTo(x1, y);
+  ctx.lineTo(x1, y + 9);
+  ctx.stroke();
+}
+
 function drawCompass() {
   if (!game || !scene) return;
+  const broken = game.sanityBroken;
+  show($('compassLegend'), !broken);
+  show($('compassBrokenHint'), broken);
+  if (broken) {
+    const color = '#c9b36a';
+    const lengths = [98, 86, 74, 62, 50];
+    drawDial(
+      $<HTMLCanvasElement>('compassCanvas'),
+      game.sanityCompassAngles.map((angle, i) => ({
+        angle,
+        length: lengths[i] ?? 60,
+        color,
+      })),
+    );
+    return;
+  }
   const { goal, camp } = game.world.meta;
   const toCamp = bearing(scene.camera, camp.x - game.rx, camp.y - game.ry);
   const toGoal = bearing(scene.camera, goal.x - game.rx, goal.y - game.ry);
-  drawDial($<HTMLCanvasElement>('compassCanvas'), toCamp, toGoal);
+  drawDial($<HTMLCanvasElement>('compassCanvas'), [
+    { angle: toGoal, length: 94, color: '#e0b84a' },
+    { angle: toCamp, length: 65, color: '#4ec7c4' },
+  ]);
   $('campHour').textContent = clockDirection(toCamp);
   $('goalHour').textContent = clockDirection(toGoal);
 }
@@ -719,10 +814,13 @@ $('restActions').addEventListener('click', (e) => {
       game.energy = Math.min(1600, game.energy + 245);
       game.stats.snacks++;
       game.log('Сникерс. +245 ккал.');
+      game.afterSnack();
     } else if (id === 'nuts' && game.inv.nuts) {
       game.inv.nuts--;
       game.energy = Math.min(1600, game.energy + 600);
+      game.stats.snacks++;
       game.log('Орехи. +600 ккал.');
+      game.afterSnack();
     }
   } else if (id === 'water') game.drink();
   else if (id === 'stewCold') game.eatStew(false);

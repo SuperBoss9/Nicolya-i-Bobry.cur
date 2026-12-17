@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
-    <title>Поход к бобрам 1.01</title>
+    <title>Поход к бобрам 1.02</title>
     <link rel="stylesheet" href="/src/styles/main.css" />
   </head>
   <body>
@@ -20,7 +20,7 @@
                 alt="Логотип — Поход к бобрам"
               />
               <div class="setup-brand-text">
-                <p class="eyebrow">Изометрический походный симулятор · 1.01</p>
+                <p class="eyebrow">Изометрический походный симулятор · 1.02</p>
                 <h1>Поход к бобрам</h1>
                 <p class="lead">
                   Коля идёт к бобровой запруде, где его ждёт человек в берцах «Гарсинг». Лес, завалы, плохой GPS и
@@ -100,9 +100,7 @@
             <div class="hud-meta">
               <span>Вес <b id="hudWeight">0 кг</b></span>
               <span>Спутн. <b id="hudParty">3</b></span>
-              <span>км <b id="hudKm">0</b></span>
-              <span>Баллы <b id="hudPoints">0</b></span>
-              <span>Вид. <b id="hudVis">—</b></span>
+              <span>Вид. <b id="hudVis">—</b> м</span>
             </div>
             <div class="bars">
               <div class="bar" data-bar="energy"><span>Энергия</span><div class="track"><i id="barEnergy"></i></div><b id="hudEnergy">850</b></div>
@@ -120,15 +118,20 @@
             <div class="stats-grid">
               <div><span>Шаги</span><b id="statSteps">0</b></div>
               <div><span>Пройдено</span><b id="statKm">0.00 км</b></div>
+              <div><span>Средняя скорость</span><b id="statAvgSpeed">0.0 км/ч</b></div>
+              <div><span>Текущая скорость</span><b id="statCurSpeed">0.0 км/ч</b></div>
+              <div><span>Время похода</span><b id="statTripTime">0 ч 00 мин</b></div>
               <div><span>Калории</span><b id="statBurn">0</b></div>
               <div><span>Бобробаллы</span><b id="statPoints">0</b></div>
               <div><span>Спутники</span><b id="statParty">3 чел.</b></div>
-              <div><span>Видимость</span><b id="statVis">—</b></div>
             </div>
           </div>
           <div class="journal-wrap">
             <h3>Полевой журнал</h3>
             <div id="journal" class="journal"></div>
+          </div>
+          <div id="mapScale" class="map-scale" aria-label="Масштабная линейка">
+            <canvas id="mapScaleCanvas" width="200" height="36"></canvas>
           </div>
         </aside>
 
@@ -190,8 +193,13 @@
             <h2>Компас</h2>
             <canvas id="compassCanvas" width="560" height="560"></canvas>
             <small>12 часов — верх игрового экрана</small>
-            <div class="cyan">● Лагерь денисовцев <b id="campHour"></b></div>
-            <div class="gold">◆ Конечная точка <b id="goalHour"></b></div>
+            <div id="compassLegend">
+              <div class="cyan">● Лагерь денисовцев <b id="campHour"></b></div>
+              <div class="gold">◆ Конечная точка <b id="goalHour"></b></div>
+            </div>
+            <div id="compassBrokenHint" class="hidden" style="color:var(--muted);margin:6px 0">
+              Стрелки без подписей. Куда идти — решай сам.
+            </div>
             <button type="button" id="compassClose">Закрыть (K/Esc)</button>
           </div>
         </div>

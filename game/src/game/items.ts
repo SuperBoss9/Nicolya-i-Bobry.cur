@@ -14,6 +14,45 @@ export function defaultInventory(): Inventory {
   return inv;
 }
 
+/** Случайный стартовый набор для экрана сборов (один раз при открытии) */
+export function randomStarterInventory(): Inventory {
+  const inv: Inventory = {};
+  for (const i of ITEMS) inv[i.id] = 0;
+
+  const roll = () => Math.random();
+  const rollInt = (a: number, b: number) => a + Math.floor(roll() * (b - a + 1));
+
+  // Провизия — разумные случайные количества
+  inv.snickers = rollInt(2, 8);
+  inv.stew = rollInt(0, 3);
+  inv.nuts = rollInt(0, 3);
+  inv.water = rollInt(1, 4);
+
+  // Ножи / обувь — ровно один вариант
+  const knives = ITEMS.filter((i) => i.group === 'Ножи');
+  const shoes = ITEMS.filter((i) => i.group === 'Обувь');
+  inv[knives[rollInt(0, knives.length - 1)].id] = 1;
+  inv[shoes[rollInt(0, shoes.length - 1)].id] = 1;
+
+  // Одежда и снаряжение — каждый пункт независимо
+  for (const i of ITEMS) {
+    if (i.group !== 'Одежда' && i.group !== 'Снаряжение') continue;
+    if (i.kind !== 'check') continue;
+    // Чуть чаще полезные вещи, реже тяжёлые
+    let p = 0.55;
+    if (i.id === 'tent' || i.id === 'chair') p = 0.35;
+    if (i.id === 'axe' || i.id === 'torch' || i.id === 'matches' || i.id === 'med') p = 0.7;
+    if (i.id === 'pot' || i.id === 'bank' || i.id === 'socks' || i.id === 'pants') p = 0.65;
+    if (roll() < p) inv[i.id] = 1;
+  }
+
+  // Хотя бы один способ развести огонь
+  if (!inv.matches && !inv.turbo && !inv.stove && !inv.lighter) {
+    inv.matches = 1;
+  }
+  return inv;
+}
+
 export function packWeight(inv: Inventory): number {
   return (
     balance.backpackBaseKg +

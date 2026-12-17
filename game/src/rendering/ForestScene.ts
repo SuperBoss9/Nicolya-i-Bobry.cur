@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mats } from './materials';
-import { createCharacter, createBoar, createDog, type CharacterHandle } from './Character';
+import { createCharacter, createBoar, createDog, createSquirrel, type CharacterHandle } from './Character';
 import type { GameState } from '../game/GameState';
 import type { Tile, WorldData } from '../world/types';
 import { getTile } from '../world/WorldGenerator';
@@ -115,6 +115,7 @@ export class ForestScene {
   friend: CharacterHandle;
   campOwner: CharacterHandle | null = null;
   boarMeshes: THREE.Object3D[] = [];
+  squirrelMeshes: THREE.Object3D[] = [];
   dogMeshes = new Map<number, THREE.Group>();
   gasPuffs: { mesh: THREE.Mesh; life: number }[] = [];
   tentMesh: THREE.Object3D | null = null;
@@ -423,7 +424,8 @@ export class ForestScene {
       const dummy = new THREE.Object3D();
       positions.forEach((p, i) => {
         dummy.position.copy(p);
-        if (mat === mats.water || mat === mats.river) dummy.position.y = -0.05;
+        // Чуть выше травы/болота, чтобы синий читался в изометрии
+        if (mat === mats.water || mat === mats.river) dummy.position.y = 0.04;
         dummy.updateMatrix();
         mesh.setMatrixAt(i, dummy.matrix);
       });
@@ -1022,26 +1024,26 @@ export class ForestScene {
       }
     }
 
-    // Газы от несварения — заметное облако
-    if (g.anim === 'fart' && now < g.fartUntil && this.gasPuffs.length < 14) {
-      if (Math.random() < dt * 14) {
+    // Газы от несварения — по fartUntil (anim часто сбивается на walk)
+    if (now < g.fartUntil && this.gasPuffs.length < 18) {
+      if (Math.random() < dt * 16) {
         const puff = new THREE.Mesh(
-          new THREE.SphereGeometry(0.18 + Math.random() * 0.12, 7, 5),
-          new THREE.MeshStandardMaterial({
-            color: 0x9aaa58,
+          new THREE.SphereGeometry(0.2 + Math.random() * 0.16, 7, 5),
+          new THREE.MeshBasicMaterial({
+            color: 0xa8b85a,
             transparent: true,
-            opacity: 0.55,
-            roughness: 1,
+            opacity: 0.62,
             depthWrite: false,
+            toneMapped: false,
           }),
         );
         puff.position.set(
-          kolyaPos.x - hdx * 0.35 + (Math.random() - 0.5) * 0.3,
-          0.4 + Math.random() * 0.25,
-          kolyaPos.z - hdz * 0.35 + (Math.random() - 0.5) * 0.3,
+          kolyaPos.x - hdx * 0.4 + (Math.random() - 0.5) * 0.35,
+          0.35 + Math.random() * 0.3,
+          kolyaPos.z - hdz * 0.4 + (Math.random() - 0.5) * 0.35,
         );
         this.actorsGroup.add(puff);
-        this.gasPuffs.push({ mesh: puff, life: 1.2 });
+        this.gasPuffs.push({ mesh: puff, life: 1.35 });
       }
     }
     for (let i = this.gasPuffs.length - 1; i >= 0; i--) {
@@ -1050,8 +1052,8 @@ export class ForestScene {
       p.mesh.position.y += dt * 0.55;
       p.mesh.position.x += (Math.random() - 0.5) * dt * 0.4;
       p.mesh.scale.multiplyScalar(1 + dt * 1.2);
-      const mat = p.mesh.material as THREE.MeshStandardMaterial;
-      mat.opacity = Math.max(0, p.life * 0.5);
+      const mat = p.mesh.material as THREE.MeshBasicMaterial;
+      mat.opacity = Math.max(0, p.life * 0.48);
       if (p.life <= 0) {
         this.actorsGroup.remove(p.mesh);
         this.gasPuffs.splice(i, 1);
@@ -1148,8 +1150,26 @@ export class ForestScene {
       ch.root.position.set(pos.x, 0, pos.z);
       ch.root.visible = g.inSight(p.rx, p.ry) || Math.hypot(p.rx - g.rx, p.ry - g.ry) < 8;
       if (ch.label) ch.label.visible = false;
-      const moving = Math.hypot(p.x - p.rx, p.y - p.ry) > 0.04 || g.anim === 'walk' || g.anim === 'tired';
-      ch.setAnim(g.restOpen || g.sleeping ? 'sit' : moving ? 'walk' : 'idle', now / 1000);
+      const distracted = !!p.distract;
+      const stuck = p.distract?.kind === 'stuck' && (p.distract.steps ?? 0) >= 2;
+      const mdx = p.x - p.rx;
+      const mdy = p.y - p.ry;
+      const moving =
+        Math.hypot(mdx, mdy) > 0.04 ||
+        (!distracted && (g.anim === 'walk' || g.anim === 'tired')) ||
+        (distracted && !stuck);
+      // Рюкзак сзади: смотрим по направлению хода (как Коля)
+      if (distracted && p.distract && Math.hypot(p.distract.tx - p.rx, p.distract.ty - p.ry) > 0.15) {
+        ch.root.rotation.y = Math.atan2(p.distract.tx - p.rx, p.distract.ty - p.ry);
+      } else if (Math.hypot(mdx, mdy) > 0.02) {
+        ch.root.rotation.y = Math.atan2(mdx, mdy);
+      } else {
+        ch.root.rotation.y = Math.atan2(g.heading.x, g.heading.y);
+      }
+      ch.setAnim(
+        g.restOpen || g.sleeping ? 'sit' : stuck ? 'idle' : moving ? 'walk' : 'idle',
+        now / 1000,
+      );
     }
     for (const [id, ch] of this.companions) {
       if (!liveIds.has(id)) {
@@ -1180,6 +1200,9 @@ export class ForestScene {
       const pos = tileToWorld(z.rx, z.ry);
       ch.root.position.set(pos.x, 0, pos.z);
       ch.root.visible = g.inSight(z.x, z.y);
+      const zdx = z.x - z.rx;
+      const zdy = z.y - z.ry;
+      if (Math.hypot(zdx, zdy) > 0.02) ch.root.rotation.y = Math.atan2(zdx, zdy);
       ch.setAnim('tired', now / 1000);
     }
 
@@ -1259,6 +1282,28 @@ export class ForestScene {
       const spd = Math.hypot(b.vx, b.vy);
       if (spd > 0.05) mesh.rotation.y = Math.atan2(b.vy, b.vx);
       mesh.visible = g.inSight(b.x, b.y);
+    }
+
+    // Белки
+    while (this.squirrelMeshes.length < g.squirrels.length) {
+      const s = createSquirrel();
+      this.actorsGroup.add(s);
+      this.squirrelMeshes.push(s);
+    }
+    for (let i = 0; i < this.squirrelMeshes.length; i++) {
+      const mesh = this.squirrelMeshes[i];
+      const s = g.squirrels[i];
+      if (!s) {
+        mesh.visible = false;
+        continue;
+      }
+      const pos = tileToWorld(s.x, s.y);
+      mesh.position.set(pos.x, 0, pos.z);
+      const spd = Math.hypot(s.vx, s.vy);
+      if (spd > 0.05) mesh.rotation.y = Math.atan2(s.vy, s.vx);
+      // Лёгкий «скачок»
+      mesh.position.y = Math.abs(Math.sin(now / 70 + i)) * 0.06;
+      mesh.visible = g.inSight(s.x, s.y) || Math.hypot(s.x - g.rx, s.y - g.ry) < 12;
     }
 
     // Hallucination
