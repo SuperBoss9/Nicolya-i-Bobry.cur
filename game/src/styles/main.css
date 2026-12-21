@@ -1641,12 +1641,12 @@ kbd {
     right: 6px;
     max-width: none;
     width: auto;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     gap: 6px;
     padding: 4px 8px;
     font-size: 11px;
     zoom: 1;
-    overflow: hidden;
+    overflow: visible;
   }
   #hudTime {
     font-size: 14px;

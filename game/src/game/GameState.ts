@@ -136,7 +136,7 @@ export class GameState {
   ry: number;
   heading = { x: 1, y: 0 };
   path: { x: number; y: number }[] = [];
-  trail: { x: number; y: number }[] = [];
+  trail: { x: number; y: number; gps: boolean }[] = [];
   plannedDest: { x: number; y: number } | null = null;
   plannedPath: { x: number; y: number }[] = [];
   routeError = '';
@@ -164,7 +164,7 @@ export class GameState {
   /** Живой бобр у просеки (скрытый порог баллов 300–500) */
   beaver: { x: number; y: number; facing: number } | null = null;
   private beaverSpawned = false;
-  private beaverMet = false;
+  beaverMet = false;
   /** Случайный порог бобробаллов; игроку не показывается */
   private beaverPointThreshold = 500;
   /** Свежие ачивки для тоста в UI */
@@ -314,9 +314,9 @@ export class GameState {
     };
 
     for (let i = 0; i < 6; i++) {
-      this.trail.push({ x: start.x, y: start.y + 3 - Math.floor(i / 2) });
+      this.trail.push({ x: start.x, y: start.y + 3 - Math.floor(i / 2), gps: true });
     }
-    this.trail.push({ ...start });
+    this.trail.push({ ...start, gps: true });
     for (let i = 0; i < 24; i++) this.followTrail.push({ x: start.x, y: start.y });
 
     const dogId = this.rng.pick([1, 2, 3]);
@@ -856,7 +856,18 @@ export class GameState {
         if (t.obj === 'tree' && !canSqueezeTree(t)) {
           this.log(this.inv.axe ? 'Толстое дерево. «Топор» (X) или обход.' : 'Толстое дерево — не пролезть. Обойти.', true, 'Застрял, блин!');
         } else if (t.obj === 'log') {
-          this.log(this.inv.axe ? 'Завал. Нажмите «Топор» (X).' : 'Завал. Нужен топор или обход.', true, 'Застрял, блин!');
+          const windfall = t.species === 'spruce';
+          this.log(
+            this.inv.axe
+              ? windfall
+                ? 'Завал из упавших ёлок. Нажмите «Топор» (X).'
+                : 'Завал. Нажмите «Топор» (X).'
+              : windfall
+                ? 'Завал из упавших ёлок. Нужен топор или обход через лес.'
+                : 'Завал. Нужен топор или обход.',
+            true,
+            'Застрял, блин!',
+          );
         } else {
           this.log(this.inv.axe ? 'Путь закрыт. Нажмите «Топор» (X).' : 'Путь закрыт. Надо обойти.', true, 'Застрял, блин!');
         }
@@ -962,18 +973,18 @@ export class GameState {
       this.swampSpoken = false;
     }
 
-    this.trail.push({ x: this.x, y: this.y });
-    if (this.trail.length > 2000) this.trail.shift();
     this.checkCommonAchievements();
   }
 
   afterStep() {
     this.reveal();
-    this.updateGps();
     this.updateCompanions();
     this.tickWeather();
     this.maybeEvents();
     this.maybeAloneBoarAttack();
+    this.updateGps();
+    this.trail.push({ x: this.x, y: this.y, gps: !this.gpsBad });
+    if (this.trail.length > 2000) this.trail.shift();
     this.checkCamp();
     this.checkFinish();
     this.checkCommonAchievements();
@@ -2001,7 +2012,7 @@ export class GameState {
       this.gpsRadius = 0;
     } else if (this.gpsBad || this.rng.chance(0.02)) {
       this.gpsBad = true;
-      this.gpsRadius = 4 + this.rng.range(0, 8);
+      this.gpsRadius = 16 + this.rng.range(0, 12);
       this.gpsX = this.x + this.rng.range(-this.gpsRadius, this.gpsRadius);
       this.gpsY = this.y + this.rng.range(-this.gpsRadius, this.gpsRadius);
     } else {

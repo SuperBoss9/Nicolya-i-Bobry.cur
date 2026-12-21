@@ -1,6 +1,7 @@
 import type { GameState } from '../game/GameState';
 import { trailDirections } from '../world/types';
 import balance from '../../config/balance.json';
+import { buildRoadMapMask } from './roadMap';
 
 export class MapRenderer {
   canvas: HTMLCanvasElement;
@@ -72,17 +73,20 @@ export class MapRenderer {
     const ox = (r.width - N * s) / 2 + this.panX;
     const oy = (r.height - N * s) / 2 + this.panY;
 
+    const roadMask = buildRoadMapMask(g.world.tiles, N);
+
     for (let y = 0; y < N; y++) {
       for (let x = 0; x < N; x++) {
         const t = g.world.tiles[y * N + x];
         let col = '#1a261c';
         if (t.border) col = '#0a1a0c';
-        else if (t.kind === 'road') col = '#7a6a4e';
+        else if (t.kind === 'road' && roadMask[y * N + x]) col = '#7a6a4e';
         else if (t.kind === 'water' || t.river) col = t.river ? '#2f7aa0' : '#3a6f8e';
         else if (t.kind === 'swamp') col = t.v > 0.4 ? '#54757a' : '#405a63';
         else {
-          // Лес по плотности — зелень, не путать с болотом
-          const dens = t.forest;
+          // Лес по плотности — зелень, не путать с болотом.
+          // Обочины широкой просеки тоже лес: на карте линия одной ширины.
+          const dens = t.kind === 'road' ? Math.max(t.forest, 0.35) : t.forest;
           const gch = Math.floor(40 + dens * 55);
           const trees = t.obj === 'tree' ? 18 : 0;
           col = `rgb(${22 + dens * 12 + trees},${gch},${28 + dens * 10})`;
@@ -92,8 +96,8 @@ export class MapRenderer {
 
         if (t.seen) {
           if (t.obj === 'log' || t.obj === 'dam') {
-            ctx.fillStyle = '#5a3a28';
-            ctx.fillRect(ox + x * s + s * 0.2, oy + y * s + s * 0.35, s * 0.6, s * 0.3);
+            ctx.fillStyle = t.species === 'spruce' ? '#1f4a28' : '#5a3a28';
+            ctx.fillRect(ox + x * s + s * 0.15, oy + y * s + s * 0.32, s * 0.7, s * 0.36);
           }
           if (t.obj === 'tree') {
             ctx.fillStyle = '#1e3a22aa';
@@ -143,24 +147,30 @@ export class MapRenderer {
       ctx.fillText('?', ox + (a.x + 0.5) * s, oy + (a.y + 0.5) * s);
     }
 
-    // Пройденный маршрут — жирный синий пунктир
+    // Пройденный маршрут — жирный синий пунктир; при сбое GPS участок пропадает
     if (g.trail.length > 1) {
-      ctx.beginPath();
-      ctx.setLineDash([7, 5]);
-      ctx.lineWidth = Math.max(3.5, s * 0.85);
-      ctx.strokeStyle = '#061018';
-      for (let i = 0; i < g.trail.length; i++) {
-        const p = g.trail[i];
-        const px = ox + (p.x + 0.5) * s;
-        const py = oy + (p.y + 0.5) * s;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.stroke();
-      ctx.strokeStyle = '#3d9fff';
-      ctx.lineWidth = Math.max(2.4, s * 0.55);
-      ctx.stroke();
-      ctx.setLineDash([]);
+      const strokeTrail = (color: string, width: number) => {
+        ctx.beginPath();
+        ctx.setLineDash([7, 5]);
+        ctx.lineWidth = width;
+        ctx.strokeStyle = color;
+        let drawing = false;
+        for (const p of g.trail) {
+          if (!p.gps) {
+            drawing = false;
+            continue;
+          }
+          const px = ox + (p.x + 0.5) * s;
+          const py = oy + (p.y + 0.5) * s;
+          if (!drawing) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+          drawing = true;
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+      };
+      strokeTrail('#061018', Math.max(3.5, s * 0.85));
+      strokeTrail('#3d9fff', Math.max(2.4, s * 0.55));
     }
 
     // Planned red — фиксированный, без привязки к текущей клетке игрока
@@ -209,16 +219,29 @@ export class MapRenderer {
       }
     }
 
-    // GPS
-    ctx.strokeStyle = '#88aacc88';
-    ctx.beginPath();
-    ctx.arc(ox + (g.gpsX + 0.5) * s, oy + (g.gpsY + 0.5) * s, Math.max(g.gpsRadius, 1) * s, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.fillStyle = '#9ec9ff';
-    ctx.fillRect(ox + g.gpsX * s, oy + g.gpsY * s, s, s);
+    // GPS: при сбое только приблизительная зона, без точной точки
+    if (g.gpsBad) {
+      const gx = ox + (g.gpsX + 0.5) * s;
+      const gy = oy + (g.gpsY + 0.5) * s;
+      const rad = Math.max(g.gpsRadius, 14) * s;
+      ctx.fillStyle = '#6a90b033';
+      ctx.strokeStyle = '#88aacc99';
+      ctx.lineWidth = Math.max(1.4, s * 0.18);
+      ctx.beginPath();
+      ctx.arc(gx, gy, rad, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = '#88aacc88';
+      ctx.beginPath();
+      ctx.arc(ox + (g.gpsX + 0.5) * s, oy + (g.gpsY + 0.5) * s, Math.max(g.gpsRadius, 1) * s, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#9ec9ff';
+      ctx.fillRect(ox + g.gpsX * s, oy + g.gpsY * s, s, s);
+    }
 
-    // Коля — крупная яркая метка с обводкой
-    {
+    // Коля — точная метка только при нормальном GPS
+    if (!g.gpsBad) {
       const cx = ox + (g.x + 0.5) * s;
       const cy = oy + (g.y + 0.5) * s;
       const r = Math.max(5, s * 0.85);
@@ -246,18 +269,20 @@ export class MapRenderer {
       ctx.stroke();
     }
 
-    // Party / lost / zombies
-    for (const m of g.party) {
-      ctx.fillStyle = m.zombie ? '#7a8a6a' : '#a0c090';
-      ctx.fillRect(ox + m.x * s + s * 0.2, oy + m.y * s + s * 0.2, s * 0.6, s * 0.6);
-    }
-    for (const m of g.lost) {
-      ctx.fillStyle = '#c07040';
-      ctx.fillRect(ox + m.x * s + s * 0.25, oy + m.y * s + s * 0.25, s * 0.5, s * 0.5);
-    }
-    for (const z of g.zombies) {
-      ctx.fillStyle = '#5a6a4a';
-      ctx.fillRect(ox + z.x * s + s * 0.25, oy + z.y * s + s * 0.25, s * 0.5, s * 0.5);
+    // При сбое GPS точные метки спутников тоже выдали бы клетку Коли
+    if (!g.gpsBad) {
+      for (const m of g.party) {
+        ctx.fillStyle = m.zombie ? '#7a8a6a' : '#a0c090';
+        ctx.fillRect(ox + m.x * s + s * 0.2, oy + m.y * s + s * 0.2, s * 0.6, s * 0.6);
+      }
+      for (const m of g.lost) {
+        ctx.fillStyle = '#c07040';
+        ctx.fillRect(ox + m.x * s + s * 0.25, oy + m.y * s + s * 0.25, s * 0.5, s * 0.5);
+      }
+      for (const z of g.zombies) {
+        ctx.fillStyle = '#5a6a4a';
+        ctx.fillRect(ox + z.x * s + s * 0.25, oy + z.y * s + s * 0.25, s * 0.5, s * 0.5);
+      }
     }
   }
 }

@@ -174,7 +174,7 @@ describe('Поход', () => {
       g.x++;
       const t = getTile(g.world, g.x, g.y)!;
       Object.assign(t, { kind: 'grass', foot: false });
-      g.trail.push({ x: g.x, y: g.y });
+      g.trail.push({ x: g.x, y: g.y, gps: true });
       g.lastEvent = g.stats.steps = step;
       g.updateCompanions();
       if (g.lost.length) break;

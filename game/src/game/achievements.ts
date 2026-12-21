@@ -56,7 +56,11 @@ export function loadUnlocked(): Set<AchievementId> {
 }
 
 export function saveUnlocked(set: Set<AchievementId>) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify([...set]));
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([...set]));
+  } catch {
+    /* среда без localStorage (тесты) */
+  }
 }
 
 /** Новый поход — ачивки только за текущий забег */

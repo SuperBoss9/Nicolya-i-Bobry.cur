@@ -56,6 +56,26 @@ function treeMesh(species: string, scale: number, rot: number): THREE.Group {
   return g;
 }
 
+/** Упавшие ели: несколько конусных деревьев лежат поперёк и перекрывают друг друга. */
+function fallenSpruceMesh(scale: number, rot: number, salt = 0): THREE.Group {
+  const g = new THREE.Group();
+  g.rotation.y = rot;
+  g.scale.setScalar(scale);
+  const pile = [
+    { x: -0.08, z: 0.02, yaw: 0.02, tilt: Math.PI / 2, s: 0.92 },
+    { x: 0.22, z: 0.28, yaw: 0.22, tilt: Math.PI / 2 - 0.16, s: 0.78 },
+    { x: -0.28, z: -0.24, yaw: -0.18, tilt: Math.PI / 2 + 0.12, s: 0.7 },
+  ];
+  pile.forEach((p, i) => {
+    const tree = treeMesh('spruce', p.s, 0);
+    tree.rotation.z = p.tilt;
+    tree.rotation.y = p.yaw + ((salt + i) % 3) * 0.04;
+    tree.position.set(p.x, 0.42 + i * 0.08, p.z);
+    g.add(tree);
+  });
+  return g;
+}
+
 function bushMesh(v: number): THREE.Group {
   const g = new THREE.Group();
   for (let i = 0; i < 3; i++) {
@@ -577,13 +597,17 @@ export class ForestScene {
         mesh = gnawMesh(t.scale > 0.5 ? t.scale : 0.85);
         break;
       case 'log': {
-        mesh = new THREE.Group();
-        const log = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, 2.2, 8), mats.log);
-        log.rotation.z = Math.PI / 2;
-        log.rotation.y = 0.4;
-        log.position.y = 0.2;
-        log.castShadow = true;
-        mesh.add(log);
+        if (t.species === 'spruce') {
+          mesh = fallenSpruceMesh(t.scale > 0.5 ? t.scale : 1, t.rot, t.x * 3 + t.y);
+        } else {
+          mesh = new THREE.Group();
+          const log = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, 2.2, 8), mats.log);
+          log.rotation.z = Math.PI / 2;
+          log.rotation.y = 0.4;
+          log.position.y = 0.2;
+          log.castShadow = true;
+          mesh.add(log);
+        }
         break;
       }
       case 'dam': {

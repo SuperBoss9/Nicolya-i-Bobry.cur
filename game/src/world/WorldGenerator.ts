@@ -6,13 +6,7 @@ type Point = { x: number; y: number };
 type Layout = WorldMeta['layout'];
 const N = balance.mapSize;
 const BORDER = 6;
-
-const layouts: Record<Layout, [number, number][]> = {
-  ridge: [[0.10, 0.77], [0.26, 0.63], [0.42, 0.39], [0.62, 0.29], [0.86, 0.20]],
-  horseshoe: [[0.15, 0.72], [0.16, 0.44], [0.30, 0.23], [0.53, 0.20], [0.73, 0.33], [0.80, 0.65]],
-  crossroads: [[0.11, 0.67], [0.27, 0.58], [0.48, 0.55], [0.62, 0.40], [0.84, 0.44]],
-  meander: [[0.13, 0.22], [0.30, 0.27], [0.42, 0.53], [0.58, 0.63], [0.72, 0.51], [0.87, 0.73]],
-};
+const LAYOUTS: Layout[] = ['ridge', 'horseshoe', 'crossroads', 'meander'];
 
 const idx = (x: number, y: number) => y * N + x;
 const inBounds = (x: number, y: number) => x >= 0 && y >= 0 && x < N && y < N;
@@ -57,7 +51,7 @@ function makeTile(x: number, y: number, density: number, rng: RNG): Tile {
   };
 }
 
-/** Частые точки сплайна дают плавный изгиб без поворотов под прямым углом. */
+/** Частые точки сплайна — для ручьёв и узких троп. */
 function curve(points: Point[]): Point[] {
   const result: Point[] = [];
   for (let i = 0; i < points.length - 1; i++) {
@@ -84,13 +78,6 @@ function paintBand(tiles: Tile[], points: Point[], radius: number, paint: (t: Ti
       if (d <= radius) paint(t, d);
     });
   }
-}
-
-function road(tiles: Tile[], points: Point[], width: number) {
-  paintBand(tiles, points, width + 0.8, (t, d) => {
-    if (d <= width) dry(t, 'road');
-    else if (t.obj === 'tree' || t.obj === 'bush') clearProp(t);
-  });
 }
 
 /** Превращает сплайн в цепочку клеток, связанных сторонами. */
@@ -141,9 +128,330 @@ function bodyOfWater(t: Tile, deep: boolean, river: boolean) {
   t.deep = deep;
 }
 
+function blockedForRoad(t: Tile): boolean {
+  return t.border || t.kind === 'water';
+}
+
+function wetCost(t: Tile): number {
+  if (t.border || t.kind === 'water') return 8;
+  if (t.kind === 'swamp') return 3;
+  return 0;
+}
+
+function paintRoadCell(tiles: Tile[], x: number, y: number) {
+  if (!inBounds(x, y)) return;
+  const t = tiles[idx(x, y)];
+  if (blockedForRoad(t)) return;
+  dry(t, 'road');
+  for (const [dx, dy] of [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ] as const) {
+    const n = inBounds(x + dx, y + dy) ? tiles[idx(x + dx, y + dy)] : null;
+    if (n && n.kind !== 'road' && n.kind !== 'water' && (n.obj === 'tree' || n.obj === 'bush')) clearProp(n);
+  }
+}
+
+function paintRoadWidth(
+  tiles: Tile[],
+  x: number,
+  y: number,
+  width: number,
+  axis: 'ns' | 'ew' | 'diag',
+  side = 1,
+) {
+  if (axis === 'diag') {
+    paintRoadCell(tiles, x, y);
+    paintRoadCell(tiles, x + 1, y);
+    paintRoadCell(tiles, x, y + 1);
+    return;
+  }
+  const offsets = width <= 1 ? [0] : width === 2 ? [0, side] : [-1, 0, 1];
+  for (const d of offsets) {
+    if (axis === 'ns') paintRoadCell(tiles, x + d, y);
+    else paintRoadCell(tiles, x, y + d);
+  }
+}
+
+type WidthPlan = { base: number; side: number; pinches: { from: number; to: number; w: number }[] };
+
+function makeWidthPlan(rng: RNG): WidthPlan {
+  const base = rng.chance(0.34) ? 2 : 3;
+  const pinches: WidthPlan['pinches'] = [];
+  if (rng.chance(0.62)) {
+    const n = rng.int(1, 3);
+    for (let i = 0; i < n; i++) {
+      const from = rng.int(BORDER + 16, N - BORDER - 40);
+      pinches.push({ from, to: from + rng.int(10, 26), w: rng.chance(0.4) ? 1 : 2 });
+    }
+  }
+  return { base, side: rng.chance(0.5) ? 1 : -1, pinches };
+}
+
+function widthAt(plan: WidthPlan, along: number): number {
+  let w = plan.base;
+  for (const p of plan.pinches) {
+    if (along >= p.from && along <= p.to) w = Math.min(w, p.w);
+  }
+  return w;
+}
+
+/** Сдвиг линии из-за реки/болота: ближайшая сухая полоса. */
+function justifyAxis(tiles: Tile[], nominal: number, along: number, axis: 'ns' | 'ew', maxShift: number): number {
+  let best = nominal;
+  let bestScore = Infinity;
+  for (let d = -maxShift; d <= maxShift; d++) {
+    const x = axis === 'ns' ? nominal + d : along;
+    const y = axis === 'ew' ? nominal + d : along;
+    if (!inBounds(x, y)) continue;
+    const score = wetCost(tiles[idx(x, y)]) * 10 + Math.abs(d);
+    if (score < bestScore) {
+      bestScore = score;
+      best = axis === 'ns' ? x : y;
+    }
+  }
+  return best;
+}
+
+/** Короткий плавный изгиб просеки: только на части линий и только на отрезке. */
+function lineBend(rng: RNG): { amp: number; freq: number; phase: number; from: number; to: number } | null {
+  if (!rng.chance(0.5)) return null;
+  const len = rng.int(34, 86);
+  const from = rng.int(BORDER + 14, Math.max(BORDER + 15, N - BORDER - 18 - len));
+  return {
+    amp: rng.range(1.5, 3.4),
+    freq: rng.range(0.038, 0.072),
+    phase: rng.range(0, Math.PI * 2),
+    from,
+    to: from + len,
+  };
+}
+
+function bendOffset(bend: ReturnType<typeof lineBend>, along: number): number {
+  if (!bend || along < bend.from || along > bend.to) return 0;
+  const t = (along - bend.from) / Math.max(1, bend.to - bend.from);
+  const env = Math.sin(Math.PI * t);
+  return Math.round(Math.sin(along * bend.freq + bend.phase) * bend.amp * env);
+}
+
+function connectOrtho(tiles: Tile[], a: Point, b: Point, width: number, axis: 'ns' | 'ew', side = 1) {
+  let x = a.x;
+  let y = a.y;
+  paintRoadWidth(tiles, x, y, width, axis, side);
+  while (x !== b.x || y !== b.y) {
+    if (axis === 'ns') {
+      if (x !== b.x) x += Math.sign(b.x - x);
+      else y += Math.sign(b.y - y);
+    } else if (y !== b.y) y += Math.sign(b.y - y);
+    else x += Math.sign(b.x - x);
+    paintRoadWidth(tiles, x, y, width, axis, side);
+  }
+}
+
+function gridPositions(rng: RNG, spacing: number): number[] {
+  const start = BORDER + 10 + rng.int(0, Math.max(1, spacing - 8));
+  const lines: number[] = [];
+  for (let v = start; v <= N - BORDER - 10; v += spacing) {
+    lines.push(interior(v + rng.int(-1, 1)));
+  }
+  return lines;
+}
+
+function nearestRoad(tiles: Tile[], from: Point): Point {
+  let best: Point | null = null;
+  let bestD = Infinity;
+  for (let r = 0; r < 40; r++) {
+    for (let dy = -r; dy <= r; dy++) {
+      for (let dx = -r; dx <= r; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+        const x = from.x + dx;
+        const y = from.y + dy;
+        if (!inBounds(x, y)) continue;
+        const t = tiles[idx(x, y)];
+        if (t.kind !== 'road') continue;
+        const d = Math.hypot(dx, dy);
+        if (d < bestD) {
+          bestD = d;
+          best = { x, y };
+        }
+      }
+    }
+    if (best) return best;
+  }
+  return from;
+}
+
+function canLayWindfall(t: Tile | undefined): t is Tile {
+  if (!t || t.border) return false;
+  if (t.kind === 'water' || t.river) return false;
+  if (t.obj === 'camp' || t.obj === 'friend' || t.obj === 'dam' || t.obj === 'shelter') return false;
+  return true;
+}
+
+function layFallenSpruce(t: Tile, rng: RNG, rot: number) {
+  t.obj = 'log';
+  t.species = 'spruce';
+  t.scale = rng.range(0.95, 1.25);
+  t.rot = rot + rng.range(-0.18, 0.18);
+  t.cleared = false;
+  t.foot = false;
+  t.trailLinks = 0;
+}
+
+function roadSpan(tiles: Tile[], x: number, y: number, dx: number, dy: number, cap = 14) {
+  let n = 0;
+  while (n < cap && inBounds(x + dx, y + dy) && tiles[idx(x + dx, y + dy)].kind === 'road') {
+    n++;
+    x += dx;
+    y += dy;
+  }
+  return n;
+}
+
+/** Ствол лежит поперёк ближайшей просеки: вдоль X на север–юг, вдоль Z на запад–восток. */
+export function fallenSpruceAcrossRot(tiles: Tile[], x: number, y: number): number {
+  let rx = x;
+  let ry = y;
+  let best = tiles[idx(x, y)]?.kind === 'road' ? 0 : 99;
+  if (best !== 0) {
+    for (let dy = -4; dy <= 4; dy++) {
+      for (let dx = -4; dx <= 4; dx++) {
+        if (!inBounds(x + dx, y + dy) || tiles[idx(x + dx, y + dy)].kind !== 'road') continue;
+        const d = Math.hypot(dx, dy);
+        if (d < best) {
+          best = d;
+          rx = x + dx;
+          ry = y + dy;
+        }
+      }
+    }
+  }
+  if (best === 99) return 0;
+
+  const vert = 1 + roadSpan(tiles, rx, ry, 0, -1) + roadSpan(tiles, rx, ry, 0, 1);
+  const horz = 1 + roadSpan(tiles, rx, ry, -1, 0) + roadSpan(tiles, rx, ry, 1, 0);
+  const diag = 1 + roadSpan(tiles, rx, ry, 1, 1, 8) + roadSpan(tiles, rx, ry, -1, -1, 8);
+  const anti = 1 + roadSpan(tiles, rx, ry, 1, -1, 8) + roadSpan(tiles, rx, ry, -1, 1, 8);
+
+  if (vert >= horz + 2 && vert >= diag && vert >= anti) return 0;
+  if (horz >= vert + 2 && horz >= diag && horz >= anti) return Math.PI / 2;
+  if (diag >= anti + 1 && diag >= 3 && diag >= vert && diag >= horz) return Math.PI / 4;
+  if (anti >= 3 && anti >= vert && anti >= horz) return -Math.PI / 4;
+  return vert >= horz ? 0 : Math.PI / 2;
+}
+
+function alignFallenSpruces(tiles: Tile[], rng: RNG) {
+  for (const t of tiles) {
+    if (!t || t.border || t.obj !== 'log' || t.species !== 'spruce') continue;
+    t.rot = fallenSpruceAcrossRot(tiles, t.x, t.y) + rng.range(-0.16, 0.16);
+  }
+}
+
+function placeRoadBlockades(tiles: Tile[], rng: RNG, keepClear: Point[]) {
+  const placed: Point[] = [];
+  const farEnough = (p: Point) =>
+    keepClear.every((q) => Math.hypot(p.x - q.x, p.y - q.y) > 10) &&
+    placed.every((q) => Math.hypot(p.x - q.x, p.y - q.y) > 18);
+
+  const roadRun = (x: number, y: number, dx: number, dy: number) => {
+    let n = 0;
+    while (inBounds(x + dx, y + dy) && tiles[idx(x + dx, y + dy)].kind === 'road') {
+      n++;
+      x += dx;
+      y += dy;
+    }
+    return n;
+  };
+
+  const roadBand = (x: number, y: number, axis: 'ns' | 'ew') => {
+    let lo = 0;
+    let hi = 0;
+    if (axis === 'ns') {
+      while (inBounds(x + lo - 1, y) && tiles[idx(x + lo - 1, y)].kind === 'road') lo--;
+      while (inBounds(x + hi + 1, y) && tiles[idx(x + hi + 1, y)].kind === 'road') hi++;
+    } else {
+      while (inBounds(x, y + lo - 1) && tiles[idx(x, y + lo - 1)].kind === 'road') lo--;
+      while (inBounds(x, y + hi + 1) && tiles[idx(x, y + hi + 1)].kind === 'road') hi++;
+    }
+    return { lo, hi };
+  };
+
+  const tryBarrier = (x: number, y: number, axis: 'ns' | 'ew') => {
+    const t = tiles[idx(x, y)];
+    if (t.kind !== 'road' || t.obj === 'log') return;
+    if (!farEnough({ x, y })) return;
+
+    const depth = rng.int(2, 3);
+    const spill = rng.int(2, 3);
+    const rot = axis === 'ns' ? 0 : Math.PI / 2;
+    let laid = 0;
+    for (let along = 0; along < depth; along++) {
+      const cx0 = axis === 'ns' ? x : x + along;
+      const cy0 = axis === 'ns' ? y + along : y;
+      if (!inBounds(cx0, cy0) || tiles[idx(cx0, cy0)].kind !== 'road') continue;
+      const probe = roadBand(cx0, cy0, axis);
+      if (probe.hi - probe.lo > 4) return;
+    }
+    for (let along = 0; along < depth; along++) {
+      const cx0 = axis === 'ns' ? x : x + along;
+      const cy0 = axis === 'ns' ? y + along : y;
+      if (!inBounds(cx0, cy0) || tiles[idx(cx0, cy0)].kind !== 'road') continue;
+      const band = roadBand(cx0, cy0, axis);
+      for (let side = band.lo - spill; side <= band.hi + spill; side++) {
+        const cx = axis === 'ns' ? cx0 + side : cx0;
+        const cy = axis === 'ns' ? cy0 : cy0 + side;
+        if (!inBounds(cx, cy)) continue;
+        const cell = tiles[idx(cx, cy)];
+        if (!canLayWindfall(cell)) continue;
+        layFallenSpruce(cell, rng, rot);
+        laid++;
+      }
+    }
+    if (laid < 4) return;
+    placed.push({ x, y });
+  };
+
+  for (let y = BORDER + 8; y < N - BORDER - 8; y++) {
+    for (let x = BORDER + 8; x < N - BORDER - 8; x++) {
+      const t = tiles[idx(x, y)];
+      if (t.kind !== 'road') continue;
+      const vert = 1 + roadRun(x, y, 0, -1) + roadRun(x, y, 0, 1);
+      const horz = 1 + roadRun(x, y, -1, 0) + roadRun(x, y, 1, 0);
+      if (Math.min(vert, horz) > 4) continue;
+      const axis: 'ns' | 'ew' | null = vert >= horz && vert >= 3 ? 'ns' : horz > vert && horz >= 3 ? 'ew' : null;
+      if (axis && rng.chance(0.0045)) tryBarrier(x, y, axis);
+    }
+  }
+}
+
+function roadConnected(tiles: Tile[], from: Point, to: Point): boolean {
+  const seen = new Uint8Array(N * N);
+  const queue = [idx(from.x, from.y)];
+  seen[queue[0]] = 1;
+  for (let i = 0; i < queue.length; i++) {
+    const key = queue[i];
+    const t = tiles[key];
+    if (t.x === to.x && t.y === to.y) return true;
+    for (const [dx, dy] of trailDirections) {
+      const nx = t.x + dx;
+      const ny = t.y + dy;
+      if (!inBounds(nx, ny)) continue;
+      const n = tiles[idx(nx, ny)];
+      if (n.kind !== 'road') continue;
+      const next = idx(nx, ny);
+      if (seen[next]) continue;
+      seen[next] = 1;
+      queue.push(next);
+    }
+  }
+  return false;
+}
+
 function generateOnce(seed: number): WorldData {
   const rng = new RNG(seed);
-  const layout = rng.pick(Object.keys(layouts) as Layout[]);
+  const layout = rng.pick(LAYOUTS);
   const tiles: Tile[] = [];
   const phase = rng.range(0, Math.PI * 2);
   const phaseY = rng.range(0, Math.PI * 2);
@@ -157,53 +465,16 @@ function generateOnce(seed: number): WorldData {
 
   const point = (x: number, y: number): Point => ({ x: interior(x), y: interior(y) });
   const offset = (p: Point, dx: number, dy: number) => point(p.x + dx, p.y + dy);
-  const anchors = layouts[layout].map(([x, y]) =>
-    point((x + rng.range(-0.025, 0.025)) * N, (y + rng.range(-0.035, 0.035)) * N));
-  if (rng.chance(0.5)) anchors.reverse();
-  const start = anchors[0];
-  const goal = anchors[anchors.length - 1];
-  const junction = anchors[Math.floor(anchors.length / 2)];
-  const main = curve(anchors);
-  road(tiles, main, 1.85);
 
-  // Отводы привязаны к основному ходу. Часть замыкается петлёй, часть сходит в тропку.
-  const branches: { root: Point; bend: Point; end: Point }[] = [];
-  for (let i = 0; i < anchors.length - 1; i++) {
-    const a = anchors[i];
-    const b = anchors[i + 1];
-    const dx = b.x - a.x;
-    const dy = b.y - a.y;
-    const length = Math.hypot(dx, dy);
-    const side = i % 2 === 0 ? 1 : -1;
-    const root = point(a.x + dx * 0.38, a.y + dy * 0.38);
-    const bend = offset(root, -side * dy / length * rng.range(22, 38), side * dx / length * rng.range(22, 38));
-    const end = offset(bend, dx * 0.48 + rng.range(-10, 10), dy * 0.48 + rng.range(-10, 10));
-    road(tiles, curve([root, bend, end]), i === 0 ? 1.4 : 1.12);
-    branches.push({ root, bend, end });
-    if ((layout === 'crossroads' && i === 1) || (layout === 'horseshoe' && i === 0)) {
-      road(tiles, curve([end, offset(b, -side * dy * 0.25, side * dx * 0.25), b]), 1.3);
-    }
-  }
-  if (layout === 'crossroads') {
-    road(tiles, curve([offset(junction, -20, -81), offset(junction, 8, -43), junction,
-      offset(junction, 15, 42), offset(junction, -7, 76)]), 1.4);
-  }
-
-  const campBranch = branches[Math.floor(branches.length / 2)];
-  const campExit = campBranch.end;
-  const camp = offset(campExit, rng.range(12, 21), rng.range(-26, -17));
-  const pond = offset(goal, goal.x > anchors[anchors.length - 2].x ? 14 : -14, 11);
-
-  // Вода и мокрые низины группируются вокруг нескольких водосборов.
+  // Сначала вода и низины — просеки потом подстраиваются под препятствия.
   const wetlands: Point[] = [];
   for (let i = 0; i < 4; i++) {
     const a = point(rng.range(0.16, 0.84) * N, rng.range(0.14, 0.40) * N);
     const b = offset(a, rng.range(-62, 62), rng.range(59, 115));
     const middle = offset({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, rng.range(16, 28), rng.range(-12, 12));
     const river = curve([a, middle, offset(middle, rng.range(-39, -21), rng.range(12, 26)), b]);
-    // Шире русло — иначе реку перекрывает вид болот и кажется «зелёной тропой»
     paintBand(tiles, river, 2.05 + i * 0.22, (t, d) => {
-      if (t.kind !== 'road') bodyOfWater(t, t.deep || d < 1.05, true);
+      bodyOfWater(t, t.deep || d < 1.05, true);
     });
     wetlands.push(middle, a, b);
   }
@@ -218,7 +489,6 @@ function generateOnce(seed: number): WorldData {
     const span = Math.max(rx, ry) * 1.2;
     box(tiles, center.x - span, center.y - span, center.x + span, center.y + span, (t) => {
       if (t.kind !== 'grass') return;
-      // Не маскировать реку болотной «оливковой» лентой вдоль русла
       let nearRiver = false;
       for (let dy = -2; dy <= 2 && !nearRiver; dy++) {
         for (let dx = -2; dx <= 2; dx++) {
@@ -239,6 +509,132 @@ function generateOnce(seed: number): WorldData {
       }
     });
   }
+
+  const spacing =
+    layout === 'ridge' ? rng.int(46, 54)
+      : layout === 'crossroads' ? rng.int(38, 44)
+        : layout === 'horseshoe' ? rng.int(42, 50)
+          : rng.int(40, 48);
+  const xs = gridPositions(rng, spacing);
+  const ys = gridPositions(rng, spacing + rng.int(-1, 1));
+
+  const y0 = BORDER + 8;
+  const y1 = N - BORDER - 9;
+  const x0 = BORDER + 8;
+  const x1 = N - BORDER - 9;
+
+  for (const nominalX of xs) {
+    let prev: Point | null = null;
+    const dead = layout === 'horseshoe' && rng.chance(0.28);
+    const stopY = dead ? rng.int(y0 + 40, y1 - 20) : y1;
+    const bend = lineBend(rng);
+    const widthPlan = makeWidthPlan(rng);
+    for (let y = y0; y <= stopY; y++) {
+      const bent = nominalX + bendOffset(bend, y);
+      const x = justifyAxis(tiles, bent, y, 'ns', 5);
+      const width = widthAt(widthPlan, y);
+      if (tiles[idx(x, y)].kind === 'water') {
+        let ford = 0;
+        while (y + ford <= stopY && tiles[idx(justifyAxis(tiles, bent, y + ford, 'ns', 5), y + ford)].kind === 'water') {
+          ford++;
+        }
+        if (ford > 0 && ford <= 4 && y + ford <= stopY) {
+          for (let k = 0; k < ford; k++) {
+            const fx = justifyAxis(tiles, bent, y + k, 'ns', 5);
+            dry(tiles[idx(fx, y + k)], 'road');
+            paintRoadWidth(tiles, fx, y + k, widthAt(widthPlan, y + k), 'ns', widthPlan.side);
+            const cur = { x: fx, y: y + k };
+            if (prev) connectOrtho(tiles, prev, cur, widthAt(widthPlan, y + k), 'ns', widthPlan.side);
+            prev = cur;
+          }
+          y += ford - 1;
+          continue;
+        }
+        prev = null;
+        continue;
+      }
+      const cur = { x, y };
+      if (prev) connectOrtho(tiles, prev, cur, width, 'ns', widthPlan.side);
+      else paintRoadWidth(tiles, x, y, width, 'ns', widthPlan.side);
+      prev = cur;
+    }
+  }
+
+  for (const nominalY of ys) {
+    let prev: Point | null = null;
+    const dead = layout === 'meander' && rng.chance(0.22);
+    const stopX = dead ? rng.int(x0 + 40, x1 - 20) : x1;
+    const bend = lineBend(rng);
+    const widthPlan = makeWidthPlan(rng);
+    for (let x = x0; x <= stopX; x++) {
+      const bent = nominalY + bendOffset(bend, x);
+      const y = justifyAxis(tiles, bent, x, 'ew', 5);
+      const width = widthAt(widthPlan, x);
+      if (tiles[idx(x, y)].kind === 'water') {
+        let ford = 0;
+        while (x + ford <= stopX && tiles[idx(x + ford, justifyAxis(tiles, bent, x + ford, 'ew', 5))].kind === 'water') {
+          ford++;
+        }
+        if (ford > 0 && ford <= 4 && x + ford <= stopX) {
+          for (let k = 0; k < ford; k++) {
+            const fy = justifyAxis(tiles, bent, x + k, 'ew', 5);
+            dry(tiles[idx(x + k, fy)], 'road');
+            paintRoadWidth(tiles, x + k, fy, widthAt(widthPlan, x + k), 'ew', widthPlan.side);
+            const cur = { x: x + k, y: fy };
+            if (prev) connectOrtho(tiles, prev, cur, widthAt(widthPlan, x + k), 'ew', widthPlan.side);
+            prev = cur;
+          }
+          x += ford - 1;
+          continue;
+        }
+        prev = null;
+        continue;
+      }
+      const cur = { x, y };
+      if (prev) connectOrtho(tiles, prev, cur, width, 'ew', widthPlan.side);
+      else paintRoadWidth(tiles, x, y, width, 'ew', widthPlan.side);
+      prev = cur;
+    }
+  }
+
+  // Редкие диагонали под 45°.
+  const diagCount = layout === 'meander' ? rng.int(1, 2) : rng.chance(0.55) ? 1 : 0;
+  for (let d = 0; d < diagCount && xs.length > 1 && ys.length > 1; d++) {
+    const i = rng.int(0, xs.length - 2);
+    const j = rng.int(0, ys.length - 2);
+    const flip = rng.chance(0.5);
+    let x = xs[i];
+    let y = ys[j];
+    const xEnd = xs[i + 1];
+    const yEnd = flip ? ys[j + 1] : ys[j];
+    const yStart = flip ? ys[j] : ys[j + 1];
+    y = yStart;
+    const sx = Math.sign(xEnd - x) || 1;
+    const sy = Math.sign(yEnd - y) || 1;
+    while (x !== xEnd || y !== yEnd) {
+      paintRoadWidth(tiles, x, y, 1, 'diag');
+      // Лесенка по сторонам клеток — 45° читается, ходить можно WASD
+      if (x !== xEnd) {
+        x += sx;
+        paintRoadWidth(tiles, x, y, 1, 'diag');
+      }
+      if (y !== yEnd) {
+        y += sy;
+        paintRoadWidth(tiles, x, y, 1, 'diag');
+      }
+    }
+  }
+
+  const startHint = point(rng.range(0.12, 0.28) * N, rng.range(0.12, 0.30) * N);
+  const goalHint = point(rng.range(0.70, 0.88) * N, rng.range(0.68, 0.88) * N);
+  const start = nearestRoad(tiles, startHint);
+  const goal = nearestRoad(tiles, goalHint);
+  if (!roadConnected(tiles, start, goal)) {
+    connectOrtho(tiles, start, { x: goal.x, y: start.y }, 3, 'ew');
+    connectOrtho(tiles, { x: goal.x, y: start.y }, goal, 3, 'ns');
+  }
+  const pond = offset(goal, rng.chance(0.5) ? 14 : -14, 11);
+
   for (let i = 0; i < 14; i++) {
     const p = i === 0 ? pond : offset(rng.pick(wetlands), rng.range(-25, 25), rng.range(-20, 20));
     const r = i === 0 ? 8 : rng.int(3, 6);
@@ -252,13 +648,12 @@ function generateOnce(seed: number): WorldData {
     dam.obj = 'dam';
     dam.deep = false;
   }
-  // Встроенные в поток плотины перекрывают всю ширину русла до сухого берега.
   for (const p of wetlands) {
     for (const [dx, dy] of [[1, 0], [0, 1]]) {
       const crossing: Tile[] = [];
-      for (let d = -4; d <= 4; d++) {
-        const t = tiles[idx(p.x + d * dx, p.y + d * dy)];
-        if (t.river) crossing.push(t);
+      for (let dist = -4; dist <= 4; dist++) {
+        const t = inBounds(p.x + dist * dx, p.y + dist * dy) ? tiles[idx(p.x + dist * dx, p.y + dist * dy)] : null;
+        if (t?.river) crossing.push(t);
       }
       if (crossing.length < 2 || crossing.length > 4) continue;
       const first = crossing[0];
@@ -272,13 +667,17 @@ function generateOnce(seed: number): WorldData {
     }
   }
 
-  for (const [i, branch] of branches.entries()) {
-    const next = branches[(i + 1) % branches.length];
-    footpath(tiles, [branch.end, offset(branch.end, rng.range(-21, 21), rng.range(12, 27)), next.bend]);
-    footpath(tiles, [branch.root, offset(branch.root, rng.range(-23, 23), rng.range(-26, -12)),
-      offset(branch.bend, rng.range(-15, 15), rng.range(-14, 14))]);
+  const campExit = nearestRoad(tiles, point((start.x + goal.x) / 2 + rng.range(-30, 30), (start.y + goal.y) / 2));
+  const camp = offset(campExit, rng.range(12, 21), rng.range(-26, -17));
+
+  const junctions: Point[] = [];
+  for (const x of xs) for (const y of ys) junctions.push(nearestRoad(tiles, { x, y }));
+  for (let i = 0; i < junctions.length; i++) {
+    const a = junctions[i];
+    const b = junctions[(i + 3) % junctions.length];
+    footpath(tiles, [a, offset(a, rng.range(-18, 18), rng.range(10, 24)), b]);
   }
-  // Свободный вход в лагерь по узкой тропинке.
+
   box(tiles, camp.x - 3, camp.y - 3, camp.x + 3, camp.y + 2, (t) => dry(t, t.kind === 'road' ? 'road' : 'grass'));
   footpath(tiles, [campExit, offset(campExit, (camp.x - campExit.x) * 0.72, -7), camp], true);
   box(tiles, camp.x - 6, camp.y - 6, camp.x + 6, camp.y + 5, (t) => {
@@ -298,8 +697,16 @@ function generateOnce(seed: number): WorldData {
     t.species = t.obj === 'gnaw' ? 'birch' : null;
   }
   for (const p of [start, goal]) {
-    box(tiles, p.x - 2, p.y - 2, p.x + 2, p.y + 2, (t) => dry(t, t.kind === 'road' ? 'road' : 'grass'));
+    box(tiles, p.x - 2, p.y - 2, p.x + 2, p.y + 2, (t) => {
+      if (t.kind === 'water') return;
+      dry(t, t.kind === 'road' ? 'road' : 'grass');
+    });
+    tiles[idx(p.x, p.y)].kind = 'road';
+    tiles[idx(p.x, p.y)].obj = null;
   }
+
+  placeRoadBlockades(tiles, rng, [start, goal, camp, campExit]);
+
   const landmark = (dx: number, dy: number, obj: Tile['obj']) => {
     const t = tiles[idx(camp.x + dx, camp.y + dy)];
     t.obj = obj;
@@ -330,6 +737,7 @@ function generateOnce(seed: number): WorldData {
       links |= trailDirections.find(([a, b]) => next.x - p.x === a && next.y - p.y === b)![2];
     }
     Object.assign(t, p, { trailLinks: links });
+    if (swap && t.obj === 'log' && t.species === 'spruce') t.rot += Math.PI / 2;
     oriented[idx(p.x, p.y)] = t;
     if (Math.min(p.x, p.y, N - 1 - p.x, N - 1 - p.y) < BORDER) {
       dry(t, 'grass');
@@ -342,6 +750,15 @@ function generateOnce(seed: number): WorldData {
       t.trailLinks = 0;
     }
   }
+  for (const t of oriented) {
+    if (!t?.trailLinks) continue;
+    for (const [dx, dy, bit, opposite] of trailDirections) {
+      if (!(t.trailLinks & bit)) continue;
+      const n = inBounds(t.x + dx, t.y + dy) ? oriented[idx(t.x + dx, t.y + dy)] : null;
+      if (!n || n.border || !(n.trailLinks & opposite)) t.trailLinks &= ~bit;
+    }
+  }
+  alignFallenSpruces(oriented, rng);
   const mapPoint = (p: Point) => orient(p.x, p.y);
   return { tiles: oriented, meta: {
     seed, layout, size: N, start: mapPoint(start), goal: mapPoint(goal), camp: mapPoint(camp), campExit: mapPoint(campExit),
@@ -374,7 +791,7 @@ export function generateWorld(seed: number, maxAttempts = 40): WorldData {
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const world = generateOnce((seed + attempt * 9973) >>> 0);
     const { start, goal, camp, campExit } = world.meta;
-    if (reachable(world, start, [goal, camp, campExit])) {
+    if (reachable(world, start, [goal, camp, campExit]) && roadConnected(world.tiles, start, goal)) {
       world.meta.seed = seed;
       return world;
     }
