@@ -6,22 +6,17 @@ import {
   packWeight,
   packCalories,
   type Inventory,
+  type ItemDef,
 } from '../game/items';
 import { fmt } from '../utils/math';
+import { icon } from './icons';
 
-const GROUP_META: Record<string, { icon: string; hint: string }> = {
-  Провизия: { icon: '🍫', hint: 'Еда и вода в рюкзаке' },
-  Ножи: { icon: '🗡️', hint: 'Один вариант на выбор' },
-  Обувь: { icon: '🥾', hint: 'Один вариант на выбор' },
-  Одежда: { icon: '🧥', hint: 'Можно комбинировать' },
-  Снаряжение: { icon: '⛺', hint: 'Инструменты похода' },
-};
-
-const FOOD_ICONS: Record<string, string> = {
-  snickers: '🍫',
-  stew: '🥫',
-  nuts: '🥜',
-  water: '💧',
+const GROUP_HINTS: Record<string, string> = {
+  Провизия: 'Еда и вода в рюкзаке',
+  Ножи: 'Один вариант на выбор',
+  Обувь: 'Один вариант на выбор',
+  Одежда: 'Можно комбинировать',
+  Снаряжение: 'Инструменты похода',
 };
 
 export function createSetupUI(onStart: (hour: number, inv: Inventory, seed: number) => void) {
@@ -32,52 +27,41 @@ export function createSetupUI(onStart: (hour: number, inv: Inventory, seed: numb
   const packCalEl = document.getElementById('packCal')!;
   const packNote = document.getElementById('packNote')!;
 
+  function itemCard(i: ItemDef) {
+    const k = (i as { k?: number }).k;
+    const n = config[i.id] || 0;
+    const info = `<span class="item-ico">${icon(i.id)}</span>
+      <span class="desc"><b>${i.name}</b><small>${Math.round(i.w * 1000)} г${k ? ` · ${k} ккал` : ''} · ${i.desc}</small></span>`;
+    if (i.kind === 'qty') {
+      return `<div class="item-card${n ? ' packed' : ''}">${info}
+        <div class="stepper">
+          <button type="button" class="btn icon-only" data-id="${i.id}" data-d="-1" aria-label="Меньше: ${i.name}" ${n ? '' : 'disabled'}>${icon('minus')}</button>
+          <b>${n}</b>
+          <button type="button" class="btn icon-only" data-id="${i.id}" data-d="1" aria-label="Больше: ${i.name}" ${n >= (i.max ?? 99) ? 'disabled' : ''}>${icon('plus')}</button>
+        </div>
+      </div>`;
+    }
+    const type = i.kind === 'radio' ? 'radio' : 'checkbox';
+    return `<label class="item-card">${info}<input type="${type}" name="${i.group}" data-item="${i.id}" ${n ? 'checked' : ''}></label>`;
+  }
+
   function render() {
+    // Перерисовка не должна сбрасывать фокус клавиатуры
+    const focused = document.activeElement as HTMLElement | null;
+    const { id, d, item } = focused && equipment.contains(focused) ? focused.dataset : ({} as DOMStringMap);
+
     const groups = [...new Set(ITEMS.map((i) => i.group))];
     equipment.innerHTML = groups
-      .map((g) => {
-        const meta = GROUP_META[g] || { icon: '📦', hint: '' };
-        let body = '';
-        if (g === 'Провизия') {
-          body = ITEMS.filter((i) => i.group === g)
-            .map((i) => {
-              const k = (i as { k?: number }).k;
-              const meta = `${Math.round(i.w * 1000)} г${k ? ` · ${k} ккал` : ''} · ${i.desc}`;
-              return `<div class="option food-option">
-                <span class="food-ico" aria-hidden="true">${FOOD_ICONS[i.id] || '📦'}</span>
-                <div class="desc"><b>${i.name}</b><small>${meta}</small></div>
-                <div class="qty"><button type="button" class="small" data-id="${i.id}" data-d="-1">−</button><b>${config[i.id] || 0}</b><button type="button" class="small" data-id="${i.id}" data-d="1">+</button></div>
-              </div>`;
-            })
-            .join('');
-        } else {
-          body = ITEMS.filter((i) => i.group === g)
-            .map((i) => {
-              const desc = `<div class="desc"><b>${i.name}</b><small>${Math.round(i.w * 1000)} г · ${
-                (i as { k?: number }).k ? (i as { k?: number }).k + ' ккал · ' : ''
-              }${i.desc}</small></div>`;
-              if (i.kind === 'qty') {
-                return `<div class="option">${desc}<div class="qty"><button type="button" class="small" data-id="${i.id}" data-d="-1">−</button><b>${config[i.id] || 0}</b><button type="button" class="small" data-id="${i.id}" data-d="1">+</button></div></div>`;
-              }
-              const type = i.kind === 'radio' ? 'radio' : 'checkbox';
-              const checked = config[i.id] ? 'checked' : '';
-              return `<div class="option">${desc}<input aria-label="${i.name}" type="${type}" name="${i.group}" data-item="${i.id}" ${checked}></div>`;
-            })
-            .join('');
-        }
-        const slug = g.toLowerCase().replace(/\s+/g, '-');
-        return `<article class="island island-gear island-${slug}" data-group="${g}">
-          <header class="island-head">
-            <span class="island-icon" aria-hidden="true">${meta.icon}</span>
-            <div>
-              <h3>${g}</h3>
-              ${meta.hint ? `<p class="island-hint">${meta.hint}</p>` : ''}
-            </div>
-          </header>
-          <div class="island-body">${body}</div>
-        </article>`;
-      })
+      .map(
+        (g) => `<article class="panel gear" data-group="${g}">
+          <header class="gear-head"><h3>${g}</h3><p>${GROUP_HINTS[g] ?? ''}</p></header>
+          <div class="gear-body">${ITEMS.filter((i) => i.group === g).map(itemCard).join('')}</div>
+        </article>`,
+      )
       .join('');
+
+    if (id) equipment.querySelector<HTMLElement>(`[data-id="${id}"][data-d="${d}"]`)?.focus({ preventScroll: true });
+    if (item) equipment.querySelector<HTMLElement>(`[data-item="${item}"]`)?.focus({ preventScroll: true });
 
     const w = packWeight(config);
     packWeightEl.textContent = w.toFixed(2) + ' кг';
@@ -109,10 +93,8 @@ export function createSetupUI(onStart: (hour: number, inv: Inventory, seed: numb
     const item = ITEMS.find((i) => i.id === id)!;
     if (item.kind === 'radio') {
       for (const it of ITEMS.filter((x) => x.group === item.group)) config[it.id] = 0;
-      config[id] = input.checked ? 1 : 0;
-    } else {
-      config[id] = input.checked ? 1 : 0;
     }
+    config[id] = input.checked ? 1 : 0;
     render();
   });
 

@@ -1,0 +1,219 @@
+/* ---------- Поверхности ---------- */
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r2);
+  /* «Прострочка» брезента */
+  outline: 1px dashed color-mix(in srgb, var(--brass) 22%, transparent);
+  outline-offset: -5px;
+}
+
+/* Лист полевого дневника: переопределяет цвета для вложенных компонентов */
+.sheet {
+  --surface: #f6f0e1;
+  --inset: #d8ccae;
+  --line: #bcae89;
+  --text: var(--ink);
+  --muted: #5d5741;
+  --heading: #7d4313;
+  --ok: #55753a;
+  --water: #2f7389;
+  --danger-text: #9d2f20;
+  --head-bg: #dfd2b2;
+  color-scheme: light;
+  color: var(--text);
+  background:
+    repeating-linear-gradient(0deg, transparent 0 23px, rgb(90 120 110 / 0.1) 23px 24px),
+    repeating-linear-gradient(90deg, transparent 0 23px, rgb(90 120 110 / 0.1) 23px 24px),
+    var(--paper);
+  clip-path: polygon(0 0, calc(100% - var(--cut)) 0, 100% var(--cut), 100% 100%, 0 100%);
+}
+
+/* ---------- Кнопки ---------- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s2);
+  min-height: var(--tap);
+  padding: var(--s2) var(--s4);
+  border: 1px solid var(--line);
+  border-radius: var(--r1);
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  line-height: 1.2;
+  text-align: center;
+  cursor: pointer;
+  transition: background var(--fast), border-color var(--fast), transform var(--fast);
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.btn.primary {
+  background: var(--signal);
+  border-color: var(--signal-hi);
+  color: var(--on-signal);
+  font: 600 17px/1.2 var(--font-head);
+  letter-spacing: 0.04em;
+}
+
+.btn.danger {
+  background: #b23f30;
+  border-color: #df7a69;
+  color: #fff;
+}
+
+.btn.icon-only {
+  width: var(--tap);
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.btn.block {
+  width: 100%;
+}
+
+@media (hover: hover) {
+  .btn:hover:not(:disabled) {
+    border-color: var(--brass);
+    background: color-mix(in srgb, var(--surface) 86%, var(--brass));
+  }
+
+  .btn.primary:hover:not(:disabled) {
+    background: var(--signal-hi);
+  }
+
+  .btn.danger:hover:not(:disabled) {
+    background: #c04a3a;
+  }
+}
+
+kbd {
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--inset);
+  color: var(--heading);
+  font: 500 11px/1.4 var(--font-num);
+}
+
+/* ---------- Поля ---------- */
+.field {
+  display: grid;
+  gap: var(--s1);
+  font-weight: 600;
+}
+
+.field input,
+.field select {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--tap);
+  padding: var(--s2) var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--r1);
+  background: var(--surface);
+  font: 500 16px/1.2 var(--font-num);
+}
+
+input[type='range'] {
+  width: 100%;
+  height: var(--tap);
+  margin: 0;
+  accent-color: var(--signal);
+  cursor: pointer;
+}
+
+input[type='checkbox'],
+input[type='radio'] {
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: var(--signal);
+  cursor: pointer;
+}
+
+.stepper {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.stepper b {
+  min-width: 28px;
+  text-align: center;
+  font: 600 16px/1 var(--font-num);
+}
+
+/* ---------- Плашки и карточки ---------- */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 2px var(--s2);
+  border: 1px solid var(--line);
+  border-radius: var(--r1);
+  background: var(--inset);
+  font-size: 13px;
+}
+
+.chip .ico {
+  width: 16px;
+  height: 16px;
+}
+
+.item-ico {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r1);
+  background: var(--inset);
+  color: var(--heading);
+}
+
+.item-ico .ico {
+  width: 24px;
+  height: 24px;
+}
+
+.item-card {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-height: 60px;
+  padding: var(--s2) 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.item-card:last-child {
+  border-bottom: 0;
+}
+
+.item-card .desc {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.item-card .desc b,
+.item-card .desc small {
+  display: block;
+}
+
+.item-card .desc small {
+  color: var(--muted);
+  font-size: 12px;
+}

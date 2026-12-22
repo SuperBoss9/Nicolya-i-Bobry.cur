@@ -1228,7 +1228,8 @@ export class ForestScene {
       const pos = tileToWorld(p.x, p.y);
       ch.root.position.set(pos.x, 0, pos.z);
       ch.root.visible = g.inSight(p.x, p.y);
-      ch.setAnim('idle', now / 1000);
+      if (p.coming && p.facing) ch.root.rotation.y = Math.atan2(p.facing.x, p.facing.y);
+      ch.setAnim(p.coming ? 'walk' : 'idle', now / 1000);
     }
     for (const z of g.zombies) {
       let ch = this.companions.get(z.id);
@@ -1240,10 +1241,8 @@ export class ForestScene {
       const pos = tileToWorld(z.rx, z.ry);
       ch.root.position.set(pos.x, 0, pos.z);
       ch.root.visible = g.inSight(z.x, z.y);
-      const zdx = z.x - z.rx;
-      const zdy = z.y - z.ry;
-      if (Math.hypot(zdx, zdy) > 0.02) ch.root.rotation.y = Math.atan2(zdx, zdy);
-      ch.setAnim('tired', now / 1000);
+      if (z.facing) ch.root.rotation.y = Math.atan2(z.facing.x, z.facing.y);
+      ch.setAnim(z.coming ? 'walk' : 'idle', now / 1000);
     }
 
     // Собака: хаотичный бег или погоня за кабаном

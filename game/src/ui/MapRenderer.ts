@@ -2,6 +2,8 @@ import type { GameState } from '../game/GameState';
 import { trailDirections } from '../world/types';
 import balance from '../../config/balance.json';
 import { buildRoadMapMask } from './roadMap';
+import { attachPinch } from './gestures';
+import { THEME } from './theme';
 
 export class MapRenderer {
   canvas: HTMLCanvasElement;
@@ -12,23 +14,37 @@ export class MapRenderer {
   private dragging = false;
   private lastX = 0;
   private lastY = 0;
+  /** Последнее касание было сдвигом или щипком, а не нажатием */
+  gestured = false;
+  private startX = 0;
+  private startY = 0;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d')!;
     canvas.addEventListener('wheel', (e) => {
       e.preventDefault();
-      this.zoom *= e.deltaY > 0 ? 0.9 : 1.1;
-      this.zoom = Math.max(0.35, Math.min(4, this.zoom));
+      this.zoomBy(e.deltaY > 0 ? 0.9 : 1.1, e.clientX, e.clientY);
+    });
+    attachPinch(canvas, (ratio, x, y) => {
+      this.dragging = false;
+      this.gestured = true;
+      this.zoomBy(ratio, x, y);
     });
     canvas.addEventListener('pointerdown', (e) => {
-      this.dragging = true;
+      this.dragging = e.isPrimary;
+      if (e.isPrimary) {
+        this.gestured = false;
+        this.startX = e.clientX;
+        this.startY = e.clientY;
+      }
       this.lastX = e.clientX;
       this.lastY = e.clientY;
       canvas.setPointerCapture(e.pointerId);
     });
     canvas.addEventListener('pointermove', (e) => {
       if (!this.dragging) return;
+      if (Math.hypot(e.clientX - this.startX, e.clientY - this.startY) > 8) this.gestured = true;
       this.panX += e.clientX - this.lastX;
       this.panY += e.clientY - this.lastY;
       this.lastX = e.clientX;
@@ -37,6 +53,21 @@ export class MapRenderer {
     canvas.addEventListener('pointerup', () => {
       this.dragging = false;
     });
+    canvas.addEventListener('pointercancel', () => {
+      this.dragging = false;
+    });
+  }
+
+  /** Масштаб вокруг точки экрана (по умолчанию — центра карты) */
+  zoomBy(factor: number, clientX?: number, clientY?: number) {
+    const r = this.canvas.getBoundingClientRect();
+    const next = Math.max(0.35, Math.min(6, this.zoom * factor));
+    const f = next / this.zoom;
+    const x = clientX === undefined ? 0 : clientX - r.left - r.width / 2;
+    const y = clientY === undefined ? 0 : clientY - r.top - r.height / 2;
+    this.panX = x - (x - this.panX) * f;
+    this.panY = y - (y - this.panY) * f;
+    this.zoom = next;
   }
 
   resize() {
@@ -60,12 +91,40 @@ export class MapRenderer {
     return { x, y };
   }
 
+  /** Координатная сетка (крестики, чтобы не путать с просеками): 9 × 9 квадратов, А–И по горизонтали, 1–9 по вертикали */
+  private drawGrid(ox: number, oy: number, s: number, N: number) {
+    const ctx = this.ctx;
+    const cells = 9;
+    const step = (N * s) / cells;
+    ctx.beginPath();
+    for (let i = 0; i <= cells; i++) {
+      for (let j = 0; j <= cells; j++) {
+        const x = ox + i * step;
+        const y = oy + j * step;
+        ctx.moveTo(x - 4, y);
+        ctx.lineTo(x + 4, y);
+        ctx.moveTo(x, y - 4);
+        ctx.lineTo(x, y + 4);
+      }
+    }
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = '#ece8d980';
+    ctx.stroke();
+    ctx.font = `600 11px ${THEME.fontNum}`;
+    ctx.fillStyle = '#ece8d9b0';
+    ctx.textAlign = 'left';
+    for (let i = 0; i < cells; i++) {
+      ctx.fillText('АБВГДЕЖЗИ'[i], ox + i * step + 4, Math.max(oy, 0) + 13);
+      if (i) ctx.fillText(String(i + 1), Math.max(ox, 0) + 4, oy + i * step + 13);
+    }
+  }
+
   draw(g: GameState) {
     const ctx = this.ctx;
     const r = this.canvas.getBoundingClientRect();
     const N = balance.mapSize;
     ctx.clearRect(0, 0, r.width, r.height);
-    ctx.fillStyle = '#0c1210';
+    ctx.fillStyle = THEME.inset;
     ctx.fillRect(0, 0, r.width, r.height);
 
     const base = Math.min(r.width, r.height) / N;
@@ -80,7 +139,7 @@ export class MapRenderer {
         const t = g.world.tiles[y * N + x];
         let col = '#1a261c';
         if (t.border) col = '#0a1a0c';
-        else if (t.kind === 'road' && roadMask[y * N + x]) col = '#7a6a4e';
+        else if (t.kind === 'road' && roadMask[y * N + x]) col = '#bdb8a6';
         else if (t.kind === 'water' || t.river) col = t.river ? '#2f7aa0' : '#3a6f8e';
         else if (t.kind === 'swamp') col = t.v > 0.4 ? '#54757a' : '#405a63';
         else {
@@ -130,6 +189,8 @@ export class MapRenderer {
     ctx.stroke();
     ctx.lineCap = 'butt';
 
+    this.drawGrid(ox, oy, s, N);
+
     // Районы потери спутников
     for (const m of g.lost) {
       if (!m.lostArea) continue;
@@ -142,7 +203,7 @@ export class MapRenderer {
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = '#e8b080';
-      ctx.font = `${Math.max(9, 10 * this.zoom)}px Manrope, sans-serif`;
+      ctx.font = `${Math.max(9, 10 * this.zoom)}px ${THEME.fontNum}`;
       ctx.textAlign = 'center';
       ctx.fillText('?', ox + (a.x + 0.5) * s, oy + (a.y + 0.5) * s);
     }
@@ -280,6 +341,7 @@ export class MapRenderer {
         ctx.fillRect(ox + m.x * s + s * 0.25, oy + m.y * s + s * 0.25, s * 0.5, s * 0.5);
       }
       for (const z of g.zombies) {
+        if (!z.spotted) continue;
         ctx.fillStyle = '#5a6a4a';
         ctx.fillRect(ox + z.x * s + s * 0.25, oy + z.y * s + s * 0.25, s * 0.5, s * 0.5);
       }

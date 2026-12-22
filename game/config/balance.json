@@ -63,6 +63,11 @@
   "finishDistance": 2.2,
   "minutesPerCellBase": 1.15,
   "callRadius": 10,
+  "callWalkSpeed": 2.4,
+  "zombieRouteMin": 5,
+  "zombieRouteMax": 12,
+  "zombieNoticeRadius": 15,
+  "zombieWalkSpeed": 2.4,
   "zombieSanityDrainPerSec": 0.4375,
   "boarAttackChance": 0.0625,
   "boarAttackStaminaFrac": 0.333

@@ -1,0 +1,104 @@
+/* ---------- Нижний левый угол: камера и линейка ---------- */
+.view-tools {
+  position: absolute;
+  left: calc(var(--s3) + var(--safe-l));
+  bottom: calc(var(--dock-b) + var(--s2));
+  z-index: var(--z-hud);
+  display: flex;
+  align-items: flex-end;
+  gap: var(--s3);
+  pointer-events: none;
+}
+
+.view-rotate {
+  display: flex;
+  gap: var(--s1);
+  pointer-events: auto;
+}
+
+.map-scale canvas {
+  display: block;
+  height: 28px;
+  filter: drop-shadow(0 1px 2px #000a);
+}
+
+/* ---------- Панель действий ---------- */
+.toolbar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: var(--z-toolbar);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: var(--s2) calc(var(--s3) + var(--safe-r)) calc(var(--s2) + var(--safe-b)) calc(var(--s3) + var(--safe-l));
+  border-top: 2px solid var(--line);
+  background: rgb(20 26 22 / 0.95);
+  zoom: var(--ui-scale);
+}
+
+.tool-main,
+.tool-more {
+  display: contents;
+}
+
+.tool {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--tap);
+  padding: var(--s1) 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r1);
+  background: var(--surface);
+  color: var(--text);
+  font: 500 14px/1.1 var(--font-head);
+  letter-spacing: 0.03em;
+  cursor: pointer;
+}
+
+.tool .ico {
+  color: var(--brass);
+}
+
+.tool.key {
+  border-color: var(--signal);
+}
+
+.tool.key .ico {
+  color: var(--signal-hi);
+}
+
+.tool[aria-pressed='true'] {
+  border-color: var(--brass);
+  background: #4b4527;
+}
+
+.tool:active {
+  transform: translateY(1px);
+}
+
+@media (hover: hover) {
+  .tool:hover {
+    border-color: var(--brass);
+    background: #3a4839;
+  }
+}
+
+.tool .count {
+  min-width: 18px;
+  padding: 1px 4px;
+  border-radius: 9px;
+  background: var(--brass);
+  color: #211a0d;
+  font: 600 12px/1.3 var(--font-num);
+  text-align: center;
+}
+
+.tool.hidden-need,
+.tool.compact-only,
+.tool-toggle {
+  display: none;
+}

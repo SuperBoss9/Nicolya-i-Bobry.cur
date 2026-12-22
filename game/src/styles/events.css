@@ -1,0 +1,220 @@
+/* ---------- Встреча в лагере ---------- */
+.fight-modal {
+  --modal-w: 720px;
+}
+
+#campStage {
+  color: var(--heading);
+  font: 600 14px/1.2 var(--font-head);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.fight-arena {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--s4);
+}
+
+.fighter-art {
+  display: block;
+  width: 100%;
+  height: clamp(110px, 32vh, 280px);
+  object-fit: cover;
+  object-position: center 20%;
+  border: 6px solid #fbf7ec;
+  border-bottom-width: 14px;
+  box-shadow: 0 3px 10px rgb(60 45 20 / 0.35);
+}
+
+.fighter-name {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0 var(--s2);
+  margin: var(--s2) 0 var(--s1);
+  font: 600 17px/1.2 var(--font-head);
+}
+
+.fighter-name b {
+  font: 600 13px/1 var(--font-num);
+}
+
+.fight-bar.enemy {
+  --meter: var(--danger);
+}
+
+.fighter-meta {
+  margin-top: var(--s1);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.fight-log {
+  min-height: 4.6em;
+  margin: var(--s4) 0;
+  padding: var(--s3);
+  border-left: 4px solid var(--signal);
+  background: rgb(255 255 255 / 0.5);
+  font-size: 15px;
+}
+
+.camp-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: var(--s2);
+}
+
+/* ---------- Сон ---------- */
+#sleepOverlay {
+  background: #070b10;
+}
+
+.sleep-card {
+  position: relative;
+  width: min(1000px, 100%, 160vh);
+  overflow: hidden;
+  border-radius: var(--r2);
+}
+
+.sleep-card img {
+  display: block;
+  width: 100%;
+}
+
+.sleep-caption {
+  position: absolute;
+  inset: 0 0 auto;
+  display: flex;
+  justify-content: space-between;
+  padding: 3% 4% 7%;
+  background: linear-gradient(#030e19ce, transparent);
+  color: #f3e4c8;
+  font: 600 clamp(18px, 3vw, 28px) / 1.2 var(--font-head);
+}
+
+.sleep-caption b {
+  font-family: var(--font-num);
+}
+
+#sleepProgress {
+  position: absolute;
+  inset: auto 0 0;
+  width: 100%;
+  height: 8px;
+  accent-color: var(--signal);
+}
+
+.sleep-breath i {
+  position: absolute;
+  left: 29%;
+  bottom: 60%;
+  color: #ffe8c1;
+  font: 600 clamp(16px, 3vw, 28px) var(--font-head);
+  animation: dreaming 2.4s ease-out infinite both;
+}
+
+.sleep-breath i:nth-child(2) { animation-delay: 0.8s; }
+.sleep-breath i:nth-child(3) { animation-delay: 1.6s; }
+
+@keyframes dreaming {
+  from { opacity: 0; transform: scale(0.5); }
+  30% { opacity: 1; }
+  to { opacity: 0; transform: translate(1.4em, -2.6em) rotate(15deg) scale(1.3); }
+}
+
+#sleepFire {
+  position: absolute;
+  left: 58%;
+  bottom: 19%;
+  width: 18%;
+  height: 20%;
+  background: radial-gradient(ellipse at bottom, #ffe393, #f85f0c70 25%, transparent 70%);
+  filter: drop-shadow(0 0 16px #ff7400);
+}
+
+#sleepFire i {
+  position: absolute;
+  bottom: 9%;
+  left: 35%;
+  width: 30%;
+  height: 77%;
+  border-radius: 95% 5% 60% 45%;
+  background: radial-gradient(ellipse at bottom, #fffde0 12%, #ffbc37 45%, #f34d0eaa 75%, transparent);
+  transform-origin: bottom;
+  animation: flame 0.28s ease-in-out alternate infinite;
+}
+
+#sleepFire i:first-child { left: 19%; height: 50%; animation-duration: 0.19s; }
+#sleepFire i:last-child { left: 52%; height: 61%; animation-duration: 0.23s; }
+
+@keyframes flame {
+  from { transform: scaleY(0.7) skewX(9deg); }
+  to { transform: scaleY(1.1) skewX(-14deg); }
+}
+
+/* ---------- Отчёт экспедиции ---------- */
+.results-modal {
+  --modal-w: 860px;
+}
+
+.results-top {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  gap: var(--s4);
+  align-items: center;
+}
+
+.results-top img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 340px;
+  object-fit: cover;
+  object-position: center 30%;
+  border: 8px solid #fbf7ec;
+  border-bottom-width: 20px;
+  box-shadow: 0 3px 12px rgb(60 45 20 / 0.4);
+}
+
+.results-top #finishLine {
+  margin: var(--s4) 0 var(--s2);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.results-achievements {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: var(--s4) 0;
+}
+
+.results-table {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--s4) var(--s5);
+}
+
+.results-table h3 {
+  border-bottom: 2px solid var(--line);
+}
+
+.results-table dl {
+  margin: 0;
+}
+
+.results-table dl div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--s3);
+  padding: 5px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.results-table dd {
+  margin: 0;
+  text-align: right;
+  font: 600 14px/1.4 var(--font-num);
+}

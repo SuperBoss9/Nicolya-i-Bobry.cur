@@ -1,0 +1,163 @@
+/* ---------- Шкала ---------- */
+.track {
+  position: relative;
+  height: 9px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--inset);
+}
+
+.track i {
+  display: block;
+  width: 0;
+  height: 100%;
+  background: var(--meter, var(--ok));
+  transition: width var(--slow) ease;
+}
+
+/* Деления, как на линейке компаса */
+.track::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(90deg, transparent 0 calc(10% - 1px), rgb(0 0 0 / 0.45) calc(10% - 1px) 10%);
+}
+
+/* ---------- Штамп ---------- */
+.stamp {
+  display: inline-block;
+  padding: 4px 12px;
+  border: 3px double currentColor;
+  border-radius: var(--r1);
+  color: #a83a26;
+  font: 600 16px/1.2 var(--font-head);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  transform: rotate(-4deg);
+  animation: stamp-in var(--slow) var(--ease) 0.2s backwards;
+}
+
+/* ---------- Окна ---------- */
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-overlay);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(var(--s4) + var(--safe-t)) calc(var(--s4) + var(--safe-r)) calc(var(--s4) + var(--safe-b)) calc(var(--s4) + var(--safe-l));
+  background: rgb(8 12 9 / 0.74);
+  animation: fade-in var(--fast) ease;
+}
+
+.modal {
+  display: flex;
+  flex-direction: column;
+  width: min(var(--modal-w, 560px), 100%);
+  max-height: 100%;
+  overflow: hidden;
+  animation: sheet-in var(--slow) var(--ease);
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  flex-shrink: 0;
+  padding: var(--s2) var(--s4);
+  border-bottom: 2px solid var(--line);
+  background: var(--head-bg, var(--surface));
+}
+
+.modal-head h2 {
+  flex: 1;
+  min-width: 0;
+}
+
+.modal-body {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--s4);
+}
+
+.modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  margin-top: var(--s4);
+}
+
+.modal-actions .btn {
+  flex: 1 1 140px;
+}
+
+/* <dialog> для подтверждений: фокус и Esc обрабатывает браузер */
+.confirm {
+  padding: 0;
+  border: 0;
+  width: min(420px, calc(100% - 32px));
+}
+
+.confirm::backdrop {
+  background: rgb(8 12 9 / 0.8);
+}
+
+/* ---------- Уведомления ---------- */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--dock-b) + var(--s3));
+  z-index: var(--z-toast);
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  width: max-content;
+  max-width: min(520px, calc(100vw - 24px));
+  padding: var(--s3) var(--s4);
+  border-left: 5px solid var(--brass);
+  border-radius: 2px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.45);
+  font-weight: 600;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate(-50%, 10px);
+  transition: opacity var(--slow), transform var(--slow) var(--ease), visibility var(--slow);
+}
+
+.toast.show {
+  opacity: 1;
+  visibility: visible;
+  transform: translate(-50%, 0);
+}
+
+.toast.warn {
+  border-color: var(--danger);
+}
+
+.toast.warn .ico {
+  color: #9d2f20;
+}
+
+.toast.ach {
+  border: 2px dashed var(--brass);
+  background: #35492f;
+  color: #f5edd6;
+}
+
+.toast.ach .ico {
+  width: 28px;
+  height: 28px;
+  color: var(--brass);
+}
+
+/* Не закрываем уведомлением нижние кнопки окон и привала */
+body:has(.overlay:not(.hidden)) .toast,
+body:has(.rest-dock:not(.hidden)) .toast {
+  top: calc(var(--s4) + var(--safe-t));
+  bottom: auto;
+}

@@ -4,7 +4,7 @@ import { RNG } from '../utils/rng';
 import { clamp, dist } from '../utils/math';
 import { generateWorld, getTile, axeObstacle, travelPass, canSqueezeTree } from '../world/WorldGenerator';
 import { findPath, terrainCost } from '../world/Pathfinding';
-import type { WorldData, Tile } from '../world/types';
+import { trailDirections, type WorldData, type Tile } from '../world/types';
 import {
   type Inventory,
   ITEMS,
@@ -48,7 +48,20 @@ export interface Companion {
   /** Отвлёкся / уходит не туда — ещё в отряде, но не идёт за Колей */
   distract?: CompanionDistract;
   supplies: Record<string, number>;
+  /** Коля уже видел этого зомби — можно показывать на карте */
+  spotted?: boolean;
+  /** Зомби уже учтён в статистике */
+  counted?: boolean;
+  /** Сам идёт к Коле (клич или запах мозгов) */
+  coming?: boolean;
+  /** Соседняя клетка, к которой сейчас шагает */
+  step?: { x: number; y: number };
+  /** Направление последнего шага — для поворота модели */
+  facing?: { x: number; y: number };
 }
+
+/** Дальше этого от Коли идущие к нему теряют след */
+const WALK_FIELD_RADIUS = 20;
 
 export interface Boar {
   x: number;
@@ -671,31 +684,11 @@ export class GameState {
     const mapKm = (balance.mapSize * balance.cellMeters) / 1000;
     const count = Math.max(1, Math.round(mapKm / 12));
     this.zombies = [];
+    const route = findPath(this.world, start, goal, { planner: true });
+    const spots = this.zombieSpots(route);
     for (let z = 0; z < count; z++) {
-      let x = Math.round((start.x + goal.x) / 2);
-      let y = Math.round((start.y + goal.y) / 2);
-      for (let i = 0; i < 120; i++) {
-        const cx = this.rng.int(20, balance.mapSize - 20);
-        const cy = this.rng.int(20, balance.mapSize - 20);
-        const t = getTile(this.world, cx, cy);
-        const farStart = dist(cx, cy, start.x, start.y) > 28 + z * 10;
-        const farGoal = dist(cx, cy, goal.x, goal.y) > 22;
-        const farOthers = this.zombies.every((o) => dist(cx, cy, o.x, o.y) > 35);
-        if (
-          t &&
-          t.kind !== 'water' &&
-          t.kind !== 'swamp' &&
-          !t.border &&
-          farStart &&
-          farGoal &&
-          farOthers &&
-          this.nearRoad(cx, cy, 2)
-        ) {
-          x = cx;
-          y = cy;
-          break;
-        }
-      }
+      const free = spots.filter((s) => this.zombies.every((o) => dist(s.x, s.y, o.x, o.y) > 35));
+      const { x, y } = this.rng.pick(free.length ? free : spots);
       this.zombies.push({
         id: 99 + z,
         name: count > 1 ? `Турист-зомби ${z + 1}` : 'Турист-зомби',
@@ -709,6 +702,154 @@ export class GameState {
       });
     }
     this.zombie = this.zombies[0] ?? null;
+  }
+
+  /** Свободные клетки сбоку от маршрута, откуда до него можно дойти пешком */
+  private zombieSpots(route: { x: number; y: number }[]): { x: number; y: number }[] {
+    const { start, goal } = this.world.meta;
+    const N = balance.mapSize;
+    const min = balance.zombieRouteMin;
+    const onRoute = new Set(route.map((p) => p.y * N + p.x));
+    const steps = new Map<number, number>();
+    const queue: { x: number; y: number }[] = [];
+    for (const p of route) {
+      if (!this.walkable(p.x, p.y)) continue;
+      steps.set(p.y * N + p.x, 0);
+      queue.push(p);
+    }
+    const awayFromRoute = (x: number, y: number) => {
+      for (let dy = -min; dy <= min; dy++) {
+        for (let dx = -min; dx <= min; dx++) {
+          if (Math.hypot(dx, dy) < min && onRoute.has((y + dy) * N + x + dx)) return false;
+        }
+      }
+      return true;
+    };
+    const spots: { x: number; y: number }[] = [];
+    for (let i = 0; i < queue.length; i++) {
+      const c = queue[i];
+      const d = steps.get(c.y * N + c.x)!;
+      const t = getTile(this.world, c.x, c.y)!;
+      if (
+        d >= min &&
+        t.kind !== 'swamp' &&
+        (!t.obj || t.obj === 'fern' || t.obj === 'mushroom') &&
+        dist(c.x, c.y, start.x, start.y) > 28 &&
+        dist(c.x, c.y, goal.x, goal.y) > 22 &&
+        awayFromRoute(c.x, c.y)
+      ) {
+        spots.push({ x: c.x, y: c.y });
+      }
+      if (d >= balance.zombieRouteMax) continue;
+      for (const [dx, dy] of trailDirections) {
+        const x = c.x + dx;
+        const y = c.y + dy;
+        if (steps.has(y * N + x) || !this.walkable(x, y)) continue;
+        steps.set(y * N + x, d + 1);
+        queue.push({ x, y });
+      }
+    }
+    if (spots.length) return spots;
+    // Запасной вариант: проходимая клетка маршрута ближе к середине
+    const mid = queue.filter((p) => onRoute.has(p.y * N + p.x));
+    return [mid[Math.floor(mid.length / 2)] ?? start];
+  }
+
+  /** Куда может ступить тот, кто идёт к Коле сам: без воды, завалов и толстых деревьев */
+  private walkable(x: number, y: number): boolean {
+    const t = getTile(this.world, x, y);
+    return !!t && t.kind !== 'water' && travelPass(t);
+  }
+
+  private walkField = new Map<number, { x: number; y: number; steps: number }>();
+  private walkFieldKey = -1;
+
+  /** Для клеток вокруг Коли — следующий шаг к нему. Пересчёт только при смене клетки. */
+  private fieldToKolya() {
+    const N = balance.mapSize;
+    const key = this.y * N + this.x;
+    if (key === this.walkFieldKey) return this.walkField;
+    this.walkFieldKey = key;
+    this.walkField = new Map([[key, { x: this.x, y: this.y, steps: 0 }]]);
+    const queue = [{ x: this.x, y: this.y }];
+    for (let i = 0; i < queue.length; i++) {
+      const c = queue[i];
+      const { steps } = this.walkField.get(c.y * N + c.x)!;
+      for (const [dx, dy] of trailDirections) {
+        const x = c.x + dx;
+        const y = c.y + dy;
+        if (Math.max(Math.abs(x - this.x), Math.abs(y - this.y)) > WALK_FIELD_RADIUS) continue;
+        if (this.walkField.has(y * N + x) || !this.walkable(x, y)) continue;
+        this.walkField.set(y * N + x, { x: c.x, y: c.y, steps: steps + 1 });
+        queue.push({ x, y });
+      }
+    }
+    return this.walkField;
+  }
+
+  /** Следующая клетка по пути к Коле или null, если прохода нет */
+  private nextStepToKolya(m: Companion): { x: number; y: number } | null {
+    const N = balance.mapSize;
+    const field = this.fieldToKolya();
+    const cx = Math.round(m.x);
+    const cy = Math.round(m.y);
+    const here = field.get(cy * N + cx);
+    if (here) return { x: here.x, y: here.y };
+    // Застрял в дереве — сначала выбраться на соседнюю клетку
+    let best: { x: number; y: number } | null = null;
+    let bestSteps = Infinity;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const f = field.get((cy + dy) * N + cx + dx);
+        if (!f || f.steps >= bestSteps) continue;
+        bestSteps = f.steps;
+        best = { x: cx + dx, y: cy + dy };
+      }
+    }
+    return best;
+  }
+
+  /** Шаг к Коле по проходимым клеткам, без скачков */
+  private walkToKolya(m: Companion, speed: number, dt: number) {
+    if (dist(m.x, m.y, this.x, this.y) <= 1.5) {
+      m.coming = false;
+      m.step = undefined;
+      return;
+    }
+    m.step ??= this.nextStepToKolya(m) ?? undefined;
+    if (!m.step) {
+      m.coming = false;
+      return;
+    }
+    const dx = m.step.x - m.x;
+    const dy = m.step.y - m.y;
+    const d = Math.hypot(dx, dy);
+    const move = Math.min(d, speed * m.speedMul * dt);
+    if (d > 0.001) {
+      m.x += (dx / d) * move;
+      m.y += (dy / d) * move;
+      m.facing = { x: dx / d, y: dy / d };
+    }
+    if (d - move < 0.001) m.step = undefined;
+    m.rx = m.x;
+    m.ry = m.y;
+  }
+
+  /** Зомби бредут на запах мозгов, потеряшки — на клич */
+  private tickWalkers(dt: number) {
+    if (this.sleeping || this.done) return;
+    for (const z of this.zombies) {
+      if (!z.spotted && this.inSight(z.x, z.y)) z.spotted = true;
+      const d = dist(z.x, z.y, this.x, this.y);
+      if (d <= balance.zombieNoticeRadius) z.coming = true;
+      else if (d > WALK_FIELD_RADIUS) z.coming = false;
+      if (z.coming) this.walkToKolya(z, balance.zombieWalkSpeed, dt);
+    }
+    for (const m of this.lost) {
+      if (!m.coming) continue;
+      this.walkToKolya(m, balance.callWalkSpeed, dt);
+      if (m.lostArea) m.lostArea = { ...m.lostArea, x: Math.round(m.x), y: Math.round(m.y) };
+    }
   }
 
   /** База по просеке: пустой 8 / 10 кг → 5 / макс → 2 км/ч */
@@ -1114,10 +1255,14 @@ export class GameState {
     }
 
     const ang = Math.atan2(z.y - this.ry, z.x - this.rx) || this.rng.range(0, Math.PI * 2);
-    z.x = this.rx + Math.cos(ang) * 5.5;
-    z.y = this.ry + Math.sin(ang) * 5.5;
+    const landing = this.kickLanding(this.rx + Math.cos(ang) * 5.5, this.ry + Math.sin(ang) * 5.5);
+    if (landing) {
+      z.x = landing.x;
+      z.y = landing.y;
+    }
     z.rx = z.x;
     z.ry = z.y;
+    z.step = undefined;
     z.speedMul = this.randomCompanionSpeed();
     if (!this.zombies.some((o) => o.id === z.id)) this.zombies.push(z);
     if (!this.zombie || this.zombie.id === z.id) this.zombie = z;
@@ -1128,6 +1273,21 @@ export class GameState {
     this.stamina = Math.max(0, this.stamina - 4);
     this.log(inParty ? 'Отпинался от зомби — отвалил в чащу.' : 'Отпинался от зомби!');
     return true;
+  }
+
+  /** Ближайшая к точке проходимая клетка, но не вплотную к Коле */
+  private kickLanding(tx: number, ty: number): { x: number; y: number } | null {
+    let best: { x: number; y: number } | null = null;
+    let bestD = Infinity;
+    for (let y = this.y - 9; y <= this.y + 9; y++) {
+      for (let x = this.x - 9; x <= this.x + 9; x++) {
+        const d = dist(x, y, tx, ty);
+        if (d >= bestD || dist(x, y, this.x, this.y) <= 4.5 || !this.walkable(x, y)) continue;
+        bestD = d;
+        best = { x, y };
+      }
+    }
+    return best;
   }
 
   /** Сам прибивается к группе в пределах 4 клеток; встаёт первым (ближе к Коле) */
@@ -1147,7 +1307,13 @@ export class GameState {
       this.zombie = z;
       this.zombieFound = true;
     }
-    this.stats.zombieJoined++;
+    z.spotted = true;
+    z.coming = false;
+    z.step = undefined;
+    if (!z.counted) {
+      z.counted = true;
+      this.stats.zombieJoined++;
+    }
     this.unlockAchievement('zombie_pal');
     this.log('Коля: «Это ещё кто такой?»', true, 'Это ещё кто такой?');
     this.log('Турист-зомби ковыляет следом. Палатка волочится. Рассудок подтачивает.');
@@ -1470,6 +1636,7 @@ export class GameState {
       this.sanity = Math.max(0, this.sanity - balance.zombieSanityDrainPerSec * dt);
     }
     this.tickSanityBreak();
+    this.tickWalkers(dt);
     const dogOwner = this.party.find((p) => p.dog && !p.zombie);
     if (dogOwner && this.boars.length) {
       let chased: Boar | null = null;
@@ -1880,6 +2047,8 @@ export class GameState {
     this.lost = this.lost.filter((l) => l.id !== m.id);
     this.party = this.party.filter((p) => p.id !== m.id);
     delete m.distract;
+    m.coming = false;
+    m.step = undefined;
     this.party.unshift(m);
     this.stats.reunions++;
     this.lossCooldownSteps = 18;
@@ -1949,26 +2118,17 @@ export class GameState {
     this.log('Коля: «Ааааа-уууууу!»', true, phrases.call);
     const r = balance.callRadius;
     let any = false;
-    for (const m of this.lost) {
-      if (dist(this.x, this.y, m.x, m.y) <= r) {
-        m.x = this.x + this.rng.range(-1.2, 1.2);
-        m.y = this.y + this.rng.range(-1.2, 1.2);
-        m.rx = m.x;
-        m.ry = m.y;
+    let blocked = false;
+    for (const m of [...this.lost, ...this.zombies]) {
+      if (dist(this.x, this.y, m.x, m.y) > r) continue;
+      if (this.nextStepToKolya(m)) {
+        m.coming = true;
         any = true;
-      }
-    }
-    for (const z of this.zombies) {
-      if (dist(this.x, this.y, z.x, z.y) <= r) {
-        z.x = this.x + this.rng.range(-1.5, 1.5);
-        z.y = this.y + this.rng.range(-1.5, 1.5);
-        z.rx = z.x;
-        z.ry = z.y;
-        any = true;
-      }
+      } else blocked = true;
     }
     // Зомби уже в партии тоже «слышат» — подтягиваются ближе (уже в follow)
     if (any) this.log('Кто-то отозвался и идёт на голос.');
+    else if (blocked) this.log('Кто-то отозвался, но пройти к вам не может.');
     else this.log('Тишина. Никто не отозвался.');
     return true;
   }

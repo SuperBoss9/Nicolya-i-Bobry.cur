@@ -1,0 +1,107 @@
+/* Сборы и узкие листы */
+@media (max-width: 899.98px), (max-height: 560px) {
+  #setup {
+    padding-inline: calc(var(--s3) + var(--safe-l)) calc(var(--s3) + var(--safe-r));
+    padding-bottom: 0;
+  }
+
+  .setup-hero {
+    min-height: 0;
+    margin-inline: calc((var(--s3) + var(--safe-l)) * -1) calc((var(--s3) + var(--safe-r)) * -1);
+    margin-bottom: var(--s3);
+    padding: calc(var(--s5) + var(--safe-t)) calc(var(--s4) + var(--safe-r)) var(--s4) calc(var(--s4) + var(--safe-l));
+  }
+
+  .setup-grid {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--s3);
+  }
+
+  .setup-side {
+    display: contents;
+  }
+
+  .equipment {
+    order: 1;
+    gap: var(--s3);
+  }
+
+  /* Вес, калории и старт всегда под рукой */
+  .departure {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    order: 2;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    margin-inline: calc((var(--s3) + var(--safe-l)) * -1) calc((var(--s3) + var(--safe-r)) * -1);
+    padding: var(--s2) calc(var(--s3) + var(--safe-r)) calc(var(--s2) + var(--safe-b)) calc(var(--s3) + var(--safe-l));
+    border-width: 2px 0 0;
+    border-radius: 0;
+    outline: 0;
+  }
+
+  .pack-stats {
+    grid-template-columns: auto auto;
+    justify-content: start;
+  }
+
+  .pack-stats b {
+    font-size: 15px;
+  }
+
+  .pack-stats #packNote {
+    font-size: 12px;
+  }
+}
+
+@media (max-width: 639.98px) {
+  .setup-hero {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--s3);
+  }
+
+  .setup-logo {
+    width: 96px;
+  }
+
+  .equipment,
+  .gear[data-group='Снаряжение'] .gear-body,
+  .results-top,
+  .results-table {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .results-top img {
+    height: 200px;
+  }
+
+  .fight-arena {
+    gap: var(--s2);
+  }
+
+  .fighter-art {
+    height: 22vh;
+  }
+
+  .camp-actions {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .settings-row {
+    grid-template-columns: 92px 1fr 48px;
+    gap: var(--s2);
+  }
+
+  .discard {
+    width: var(--tap);
+    padding: 0;
+  }
+
+  .discard .lbl {
+    display: none;
+  }
+}

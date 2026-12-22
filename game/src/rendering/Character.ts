@@ -61,6 +61,98 @@ const COMPANION_LOOKS: {
   { body: 0x4a5a4a, jacket: 0x2a4528, pants: 0x3a4a38, hat: 'cap', hatColor: 0x6a3030 },
 ];
 
+const ZOMBIE_FLIES = 9;
+
+/** Кисти, глаза, лохмотья, палатка на верёвке и рой мух */
+function addZombieDetails(
+  root: THREE.Group,
+  parts: { head: THREE.Object3D; leftLeg: THREE.Object3D; leftArm: THREE.Object3D; rightArm: THREE.Object3D },
+  skin: THREE.Material,
+  cloth: THREE.Material,
+) {
+  for (const arm of [parts.leftArm, parts.rightArm]) {
+    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.085, 8, 6), skin);
+    hand.position.y = -0.5;
+    hand.scale.set(0.8, 1.3, 0.6);
+    arm.add(hand);
+    // Рваный рукав
+    const cuff = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.16, 5, 1, true), cloth);
+    cuff.position.y = -0.33;
+    arm.add(cuff);
+  }
+
+  const eyeMat = new THREE.MeshStandardMaterial({ color: 0xe6e2a0, roughness: 0.6 });
+  for (const sx of [-0.08, 0.08]) {
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(sx < 0 ? 0.045 : 0.035, 6, 4), eyeMat);
+    eye.position.set(sx, 0.03, 0.19);
+    parts.head.add(eye);
+  }
+
+  // Лохмотья по подолу куртки и голое колено
+  for (let i = 0; i < 7; i++) {
+    const ang = (i / 7) * Math.PI * 2;
+    const rag = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.2 + (i % 3) * 0.07, 3), cloth);
+    rag.rotation.x = Math.PI;
+    rag.position.set(Math.sin(ang) * 0.24, 0.78, Math.cos(ang) * 0.2);
+    root.add(rag);
+  }
+  const knee = new THREE.Mesh(new THREE.SphereGeometry(0.075, 8, 6), skin);
+  knee.position.set(0, -0.24, 0.05);
+  parts.leftLeg.add(knee);
+
+  const tent = new THREE.Group();
+  for (const [x, z, r, h, turn] of [
+    [0, 0, 0.42, 0.34, 0.3],
+    [0.24, -0.34, 0.34, 0.24, 1.1],
+    [-0.22, -0.5, 0.3, 0.18, 2],
+  ] as const) {
+    const fold = new THREE.Mesh(new THREE.ConeGeometry(r, h, 5), mats.tent);
+    fold.position.set(x, h / 2, z);
+    fold.rotation.y = turn;
+    fold.castShadow = true;
+    tent.add(fold);
+  }
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 1.1, 5), mats.trunk);
+  pole.position.set(0.12, 0.24, -0.35);
+  pole.rotation.set(1.35, 0, 0.35);
+  tent.add(pole);
+  tent.position.z = -1.35;
+  root.add(tent);
+
+  // Верёвка от пояса к палатке
+  const from = new THREE.Vector3(0, 0.85, -0.25);
+  const to = new THREE.Vector3(0, 0.22, -1.2);
+  const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, from.distanceTo(to), 4), mats.trunk);
+  rope.position.copy(from).add(to).multiplyScalar(0.5);
+  rope.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), to.clone().sub(from).normalize());
+  root.add(rope);
+
+  const flyGeo = new THREE.SphereGeometry(0.028, 5, 4);
+  const flyMat = new THREE.MeshBasicMaterial({ color: 0x14160e });
+  const flies: THREE.Mesh[] = [];
+  for (let i = 0; i < ZOMBIE_FLIES; i++) {
+    const fly = new THREE.Mesh(flyGeo, flyMat);
+    flies.push(fly);
+    root.add(fly);
+  }
+
+  const animate = (t: number, moving: boolean) => {
+    flies.forEach((fly, i) => {
+      const dir = i % 2 ? 1 : -1;
+      const ang = t * dir * (2.2 + (i % 4) * 0.55) + i * 2.4;
+      const r = 0.38 + (i % 3) * 0.1 + Math.sin(t * 7 + i) * 0.06;
+      fly.position.set(
+        Math.cos(ang) * r,
+        parts.head.position.y + 0.1 + Math.sin(t * 3.7 + i * 1.7) * 0.28,
+        Math.sin(ang) * r,
+      );
+    });
+    // Палатку мотает по земле
+    tent.rotation.y = moving ? Math.sin(t * 2.5) * 0.18 : 0;
+  };
+  return { animate };
+}
+
 export function createCharacter(
   opts: {
     color?: number;
@@ -84,7 +176,7 @@ export function createCharacter(
   if (opts.zombie) bodyMat.color = new THREE.Color(0x6a7a5a);
 
   const jacketMat = mats.jacket.clone();
-  jacketMat.color = new THREE.Color(hero ? 0x3d4a52 : look.jacket);
+  jacketMat.color = new THREE.Color(hero ? 0x3d4a52 : opts.zombie ? 0x4b4a38 : look.jacket);
   const torso = new THREE.Mesh(
     new THREE.CapsuleGeometry(hero ? 0.3 : 0.28, hero ? 0.58 : 0.55, 5, 10),
     bodyMat,
@@ -115,6 +207,7 @@ export function createCharacter(
 
   const headMat = mats.skin.clone();
   if (hero) headMat.color = new THREE.Color(0xd4a07a); // чуть теплее под рыжий
+  if (opts.zombie) headMat.color = new THREE.Color(0x7f9468);
   const head = new THREE.Mesh(new THREE.SphereGeometry(hero ? 0.24 : 0.22, 12, 10), headMat);
   head.position.y = 1.72;
   head.castShadow = true;
@@ -275,12 +368,9 @@ export function createCharacter(
   }
   root.add(backpack);
 
-  if (opts.zombie) {
-    const tentDrag = new THREE.Mesh(new THREE.ConeGeometry(0.35, 0.9, 4), mats.tent);
-    tentDrag.rotation.x = Math.PI / 2;
-    tentDrag.position.set(0, 0.3, -0.9);
-    root.add(tentDrag);
-  }
+  const zombie = opts.zombie
+    ? addZombieDetails(root, { head, leftLeg, leftArm, rightArm }, headMat, jacketMat)
+    : null;
 
   let labelSpr: THREE.Sprite | undefined;
   if (opts.label) {
@@ -364,6 +454,20 @@ export function createCharacter(
     }
     if (anim !== 'sit') head.position.y = 1.72;
     if (anim !== 'sleep') root.rotation.z = 0;
+    if (zombie) {
+      zombie.animate(t, anim === 'walk' || anim === 'tired');
+      if (anim !== 'sit' && anim !== 'sleep') {
+        const shuffle = anim === 'walk' || anim === 'tired' ? Math.sin(t * 5) : 0;
+        // Руки вперёд, одна нога подволакивается
+        leftArm.rotation.x = -Math.PI / 2 + Math.sin(t * 2.3) * 0.12;
+        rightArm.rotation.x = -Math.PI / 2 + 0.14 + Math.sin(t * 1.9 + 1) * 0.12;
+        leftLeg.rotation.x = shuffle * 0.45;
+        rightLeg.rotation.x = -shuffle * 0.2;
+        torso.rotation.x = 0.16;
+        root.position.y = 0;
+        root.rotation.z = shuffle ? shuffle * 0.07 : Math.sin(t * 1.4) * 0.04;
+      }
+    }
   };
 
   const setEquipment = (g: GameState) => {

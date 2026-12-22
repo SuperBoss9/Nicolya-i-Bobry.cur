@@ -1,0 +1,190 @@
+/* Панель действий на телефоне: главные кнопки под пальцем, остальные в «Ещё» */
+@media (max-width: 899.98px), (max-height: 560px) {
+  .toolbar {
+    flex-wrap: nowrap;
+    gap: var(--s1);
+    padding: 6px calc(var(--s2) + var(--safe-r)) calc(6px + var(--safe-b)) calc(var(--s2) + var(--safe-l));
+    zoom: 1;
+  }
+
+  .tool kbd {
+    display: none;
+  }
+
+  .tool {
+    flex-direction: column;
+    justify-content: center;
+    gap: 3px;
+    min-width: var(--tap);
+    min-height: 54px;
+    padding: var(--s1) 1px;
+    font-size: 12px;
+    letter-spacing: 0;
+    text-align: center;
+  }
+
+  .tool .ico {
+    width: 24px;
+    height: 24px;
+  }
+
+  .tool .count {
+    position: absolute;
+    top: -5px;
+    right: -3px;
+  }
+
+  .tool-main {
+    display: flex;
+    flex: 1;
+    gap: var(--s1);
+    min-width: 0;
+  }
+
+  .tool-main .tool {
+    flex: 1 1 0;
+  }
+
+  .tool-main .tool.key {
+    flex-grow: 1.35;
+  }
+
+  .tool-toggle {
+    display: inline-flex;
+    min-width: 46px;
+  }
+
+  /* С топором фото уходит в «Ещё», без топора занимает его место */
+  .toolbar.has-axe .tool-main [data-act='photo'] {
+    display: none;
+  }
+
+  .toolbar.has-axe .tool.compact-only:not(.hidden-need) {
+    display: inline-flex;
+  }
+
+  .tool-more {
+    position: absolute;
+    right: calc(var(--s2) + var(--safe-r));
+    bottom: calc(100% + var(--s2));
+    display: none;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+    width: min(400px, calc(100vw - 16px));
+    max-height: calc(100dvh - 90px);
+    overflow: auto;
+    padding: var(--s3);
+    border: 1px solid var(--line);
+    border-radius: var(--r2);
+    background: var(--panel);
+    box-shadow: 0 8px 30px rgb(0 0 0 / 0.55);
+  }
+
+  .toolbar.more-open .tool-more {
+    display: grid;
+    animation: sheet-in var(--slow) var(--ease);
+  }
+}
+
+/* ---------- Телефон горизонтально: показатели слева, действия справа ---------- */
+@media (max-height: 560px) and (orientation: landscape) {
+  :root {
+    --dock-r: calc(124px + var(--safe-r));
+  }
+
+  .field-ui {
+    width: calc(250px + var(--safe-l));
+  }
+
+  .field-ui.open {
+    width: min(480px, 60%);
+  }
+
+  .toolbar {
+    left: auto;
+    flex-direction: column;
+    justify-content: flex-end;
+    width: var(--dock-r);
+    padding: 6px calc(6px + var(--safe-r)) calc(6px + var(--safe-b)) 6px;
+    border: 0;
+    background: none;
+  }
+
+  .tool-main {
+    display: grid;
+    flex: none;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .tool-main .tool.key {
+    grid-column: 1 / -1;
+  }
+
+  .tool-more {
+    right: 100%;
+    bottom: calc(6px + var(--safe-b));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    width: min(440px, calc(100vw - var(--dock-r) - 16px));
+    max-height: calc(100dvh - 12px);
+  }
+
+  .toast {
+    max-width: calc(100vw - var(--dock-r) * 2);
+  }
+
+  .rest-dock {
+    right: var(--dock-r);
+    max-height: 62%;
+  }
+
+  .overlay {
+    align-items: center;
+    padding: var(--s1) calc(var(--s2) + var(--safe-r)) var(--s1) calc(var(--s2) + var(--safe-l));
+  }
+
+  .modal {
+    --modal-w: 820px;
+  }
+
+  .map-tools {
+    padding-block: var(--s1);
+  }
+
+  .map-legend {
+    display: none;
+  }
+
+  .map-view {
+    margin-bottom: var(--s2);
+  }
+
+  .compass-body {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    align-items: center;
+    gap: 0 var(--s4);
+  }
+
+  #compassCanvas {
+    grid-row: 1 / 4;
+    width: min(100%, 66vh);
+  }
+
+  .fight-body {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0 var(--s4);
+  }
+
+  .fight-arena {
+    grid-row: 1 / 4;
+  }
+
+  .fight-log {
+    margin-top: 0;
+  }
+
+  .fighter-art {
+    height: 38vh;
+  }
+}

@@ -17,9 +17,11 @@ import { fmt } from './utils/math';
 import phrases from '../config/phrases.json';
 import balance from '../config/balance.json';
 import { ACHIEVEMENTS, achievementById } from './game/achievements';
+import { ACHIEVEMENT_ICONS, hydrateIcons, icon } from './ui/icons';
+import { COMPACT_QUERY, THEME } from './ui/theme';
+import { attachPinch } from './ui/gestures';
+import { $, askRestart, setHtml, setText, show } from './ui/dom';
 import * as THREE from 'three';
-
-const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 let game: GameState | null = null;
 let scene: ForestScene | null = null;
@@ -39,48 +41,35 @@ let lastClearedCount = 0;
 let campOpen = false;
 let round = 0;
 
-const ITEM_ICONS: Record<string, string> = {
-  snickers: '🍫',
-  stew: '🥫',
-  nuts: '🥜',
-  water: '💧',
-  knife0: '🔪',
-  knife1: '🗡️',
-  knife2: '⚔️',
-  knife3: '🪓',
-  shoe0: '👟',
-  shoe1: '🥾',
-  shoe2: '👢',
-  pants: '👖',
-  jacket: '🧥',
-  rain: '🌧️',
-  socks: '🧦',
-  hat: '🧢',
-  lighter: '🚬',
-  turbo: '🔥',
-  matches: '✨',
-  pot: '🍲',
-  stove: '⛽',
-  bank: '🔋',
-  compass: '🧭',
-  torch: '🔦',
-  chair: '🪑',
-  tent: '⛺',
-  axe: '🪓',
-  rope: '🪢',
-  med: '🩹',
-};
+type ToastKind = 'note' | 'warn' | 'ach';
 
-function show(el: HTMLElement, on: boolean) {
-  el.classList.toggle('hidden', !on);
+/** Сообщения журнала, которые показываем как предупреждение */
+const WARN_TEXT = /кабан|телефон сел|не хватает|нечем|нечего|нельзя|кончил|травм|сбоит|дождь \(/i;
+
+function toast(text: string, kind: ToastKind = 'note', ico?: string) {
+  const t = $('toast');
+  t.innerHTML = `${icon(ico ?? (kind === 'warn' ? 'alert' : 'journal'))}<span></span>`;
+  t.querySelector('span')!.textContent = text;
+  t.classList.toggle('ach', kind === 'ach');
+  t.classList.toggle('warn', kind === 'warn');
+  t.classList.add('show');
+  lastToast = performance.now() + (kind === 'ach' ? 4800 : 3600);
 }
 
-function toast(text: string, ach = false) {
-  const t = $('toast');
-  t.textContent = text;
-  t.classList.toggle('ach-toast', ach);
-  t.classList.add('show');
-  lastToast = performance.now() + (ach ? 4800 : 3600);
+/** Раскрывающиеся панели телефона: показатели с журналом и «Ещё» */
+function setPanel(name: 'hud' | 'more', on: boolean) {
+  const box = name === 'hud' ? $('fieldUi') : $('toolbar');
+  const btn = name === 'hud' ? $('hudToggle') : $('toolMoreBtn');
+  box.classList.toggle(name === 'hud' ? 'open' : 'more-open', on);
+  btn.setAttribute('aria-expanded', String(on));
+  btn.querySelector('.ico')!.outerHTML = icon(on ? 'close' : name === 'hud' ? 'journal' : 'more');
+}
+
+function closePanels(): boolean {
+  const any = $('fieldUi').classList.contains('open') || $('toolbar').classList.contains('more-open');
+  setPanel('hud', false);
+  setPanel('more', false);
+  return any;
 }
 
 function flushAchievements() {
@@ -89,7 +78,7 @@ function flushAchievements() {
   if (performance.now() < lastToast) return;
   const id = game.pendingAchievements.shift()!;
   const a = achievementById(id);
-  toast(`Ачивка: ${a.icon} ${a.title}`, true);
+  toast(`Ачивка: ${a.title}`, 'ach', ACHIEVEMENT_ICONS[id]);
 }
 
 function renderAchievementsPanel() {
@@ -98,12 +87,9 @@ function renderAchievementsPanel() {
   $('achievementsProgress').textContent = `Открыто ${n} из ${ACHIEVEMENTS.length}`;
   $('achievementsList').innerHTML = ACHIEVEMENTS.map((a) => {
     const on = unlocked.has(a.id);
-    return `<div class="ach-row${on ? '' : ' locked'}">
-      <div class="ach-ico">${on ? a.icon : '🔒'}</div>
-      <div>
-        <div class="ach-title">${a.title}</div>
-        <div class="ach-desc">${a.desc}</div>
-      </div>
+    return `<div class="item-card ach-row${on ? '' : ' locked'}">
+      <span class="item-ico">${icon(on ? ACHIEVEMENT_ICONS[a.id] : 'lock')}</span>
+      <span class="desc"><b>${a.title}</b><small>${a.desc}</small></span>
     </div>`;
   }).join('');
 }
@@ -113,12 +99,12 @@ function openAchievements() {
   show($('achievementsOverlay'), true);
 }
 
-function setBar(id: string, pct: number, label: string) {
-  const el = document.getElementById(id) as HTMLElement | null;
-  if (el) el.style.width = `${clampPct(pct)}%`;
-  const text = id.replace('bar', 'hud');
-  const labelEl = document.getElementById(text);
-  if (labelEl) labelEl.textContent = label;
+function setBar(name: string, pct: number, label: string, crit: boolean) {
+  const fill = $('bar' + name);
+  const width = `${clampPct(pct).toFixed(1)}%`;
+  if (fill.style.width !== width) fill.style.width = width;
+  setText('hud' + name, label);
+  fill.closest('.bar')!.classList.toggle('crit', crit);
 }
 
 function clampPct(v: number) {
@@ -136,63 +122,47 @@ function updateToolbar() {
     else ok = !!(g.inv as Record<string, number>)[need];
     btn.classList.toggle('hidden-need', !ok);
   });
-  updateActionChrome();
+  $('toolbar').classList.toggle('has-axe', !!g.inv.axe);
+  setText('countFood', String((g.inv.snickers || 0) + (g.inv.nuts || 0)));
+  setText('countWater', String(g.inv.water || 0));
+  document.querySelector('[data-act="torch"]')!.setAttribute('aria-pressed', String(g.torchOn));
+  updateDock();
 }
 
-/** Прячем линейку / поворот, если они наезжают на кнопки действий */
-function rectsOverlap(a: DOMRect, b: DOMRect, pad = 6): boolean {
-  return !(
-    a.right + pad <= b.left ||
-    a.left - pad >= b.right ||
-    a.bottom + pad <= b.top ||
-    a.top - pad >= b.bottom
-  );
-}
+let dockHeight = -1;
 
-function updateActionChrome() {
-  const toolbar = document.querySelector('.toolbar') as HTMLElement | null;
-  const rotate = document.querySelector('.view-rotate') as HTMLElement | null;
-  const scale = $('mapScale');
-  if (!toolbar || !rotate || !scale) return;
-  if ($('game').classList.contains('hidden')) return;
-
-  const tb = toolbar.getBoundingClientRect();
-  if (tb.width < 2 || tb.height < 2) return;
-
-  // visibility:hidden оставляет геометрию — можно мерить без мерцания
-  rotate.classList.toggle('layout-clash', rectsOverlap(rotate.getBoundingClientRect(), tb));
-  scale.classList.toggle('layout-clash', rectsOverlap(scale.getBoundingClientRect(), tb));
+/** Высота, занятая панелью действий снизу. Боковая панель (телефон горизонтально) низ не занимает */
+function updateDock() {
+  const bar = $('toolbar').getBoundingClientRect();
+  if (bar.width < 2) return;
+  const h = bar.width > window.innerWidth / 2 ? Math.round(bar.height) : 0;
+  if (h === dockHeight) return;
+  dockHeight = h;
+  document.documentElement.style.setProperty('--dock-b', `${h}px`);
 }
 
 function updateHUD() {
   if (!game) return;
   const g = game;
-  $('hudTime').textContent = g.clock;
-  $('hudDay').textContent = String(g.day);
-  $('hudEnergy').textContent = fmt(g.energy);
-  $('hudStamina').textContent = Math.round(g.stamina) + '%';
-  $('hudWater').textContent = Math.round(g.water) + '%';
-  $('hudWet').textContent = Math.round(g.wet) + '%';
-  $('hudRage').textContent = Math.round(g.rage) + '%';
-  $('hudSanity').textContent = Math.round(g.sanity) + '%';
-  $('hudPhone').textContent = Math.round(g.phone) + '%';
-  $('hudWeight').textContent = g.weight.toFixed(2) + ' кг';
-  $('hudParty').textContent = String(g.party.length);
-  $('hudVis').textContent = String(Math.round(g.visibility() * balance.cellMeters));
-  const raining = g.raining;
-  $('hudRain').classList.toggle('hidden', !raining);
-  $('rainOverlay').classList.toggle('hidden', !raining);
-  if (g.injury > 5) {
-    $('hudRage').title = `Травма ${Math.round(g.injury)}% — аптечка`;
-  }
+  setText('hudTime', g.clock);
+  setText('hudDay', String(g.day));
+  setText('hudWeight', g.weight.toFixed(2) + ' кг');
+  setText('hudParty', String(g.party.length));
+  setText('hudVis', String(Math.round(g.visibility() * balance.cellMeters)));
+  show($('hudRain'), g.raining);
+  show($('rainOverlay'), g.raining);
+  show($('hudRun'), g.running);
+  show($('hudInjury'), g.injury > 5);
+  setText('hudInjuryVal', `травма ${Math.round(g.injury)}%`);
 
-  setBar('barEnergy', (g.energy / 1600) * 100, fmt(g.energy));
-  setBar('barStamina', g.stamina, Math.round(g.stamina) + '%');
-  setBar('barWater', g.water, Math.round(g.water) + '%');
-  setBar('barWet', g.wet, Math.round(g.wet) + '%');
-  setBar('barRage', g.rage, Math.round(g.rage) + '%');
-  setBar('barSanity', g.sanity, Math.round(g.sanity) + '%');
-  setBar('barPhone', g.phone, Math.round(g.phone) + '%');
+  const pct = (v: number) => Math.round(v) + '%';
+  setBar('Energy', (g.energy / 1600) * 100, fmt(g.energy), g.energy < 240);
+  setBar('Stamina', g.stamina, pct(g.stamina), g.stamina < 20);
+  setBar('Water', g.water, pct(g.water), g.water < 20);
+  setBar('Wet', g.wet, pct(g.wet), g.wet > 75);
+  setBar('Rage', g.rage, pct(g.rage), g.rage > 75);
+  setBar('Sanity', g.sanity, pct(g.sanity), g.sanity < 25);
+  setBar('Phone', g.phone, pct(g.phone), g.phone < 15);
 
   const foodKcal = packCalories({
     snickers: g.inv.snickers || 0,
@@ -200,39 +170,31 @@ function updateHUD() {
     stew: g.inv.stew || 0,
     water: 0,
   } as Inventory);
-  $('hudSupplies').innerHTML = [
-    supplyChip('🍫', g.inv.snickers || 0, 'Сникерс'),
-    supplyChip('🥜', g.inv.nuts || 0, 'Орехи'),
-    supplyChip('🥫', g.inv.stew || 0, 'Тушёнка'),
-    supplyChip('💧', g.inv.water || 0, 'Вода'),
-    `<span class="supply-kcal" title="Калорийность припасов">Σ ${fmt(foodKcal)} ккал</span>`,
-    g.running ? '<span class="supply-run">БЕГ</span>' : '',
-  ].join('');
+  setHtml(
+    $('hudSupplies'),
+    supplyChip('snickers', g.inv.snickers || 0, 'Сникерсы') +
+      supplyChip('nuts', g.inv.nuts || 0, 'Орехи') +
+      supplyChip('stew', g.inv.stew || 0, 'Тушёнка') +
+      supplyChip('water', g.inv.water || 0, 'Вода') +
+      `<span class="supply-kcal" title="Калорийность припасов">${fmt(foodKcal)} ккал</span>`,
+  );
 
-  const compactHud = window.matchMedia('(max-width: 720px)').matches;
-  $('statSteps').textContent = fmt(g.stats.steps);
-  $('statKm').textContent = compactHud ? g.stats.km.toFixed(2) : g.stats.km.toFixed(2) + ' км';
-  $('statAvgSpeed').textContent = compactHud
-    ? g.averageSpeedKmh().toFixed(1)
-    : g.averageSpeedKmh().toFixed(1) + ' км/ч';
-  $('statCurSpeed').textContent = compactHud
-    ? g.currentSpeedKmh().toFixed(1)
-    : g.currentSpeedKmh().toFixed(1) + ' км/ч';
-  $('statTripTime').textContent = compactHud
-    ? (() => {
-        const m = Math.max(0, Math.floor(g.minutes));
-        return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
-      })()
-    : g.tripTimeLabel();
-  $('statBurn').textContent = fmt(g.stats.burn);
-  $('statPoints').textContent = String(g.stats.points);
-  $('statParty').textContent = compactHud ? String(g.party.length) : g.party.length + ' чел.';
+  setText('statSteps', fmt(g.stats.steps));
+  setText('statKm', g.stats.km.toFixed(2) + ' км');
+  setText('statAvgSpeed', g.averageSpeedKmh().toFixed(1) + ' км/ч');
+  setText('statCurSpeed', g.currentSpeedKmh().toFixed(1) + ' км/ч');
+  setText('statTripTime', g.tripTimeLabel());
+  setText('statBurn', fmt(g.stats.burn));
+  setText('statPoints', String(g.stats.points));
+  setText('statParty', g.party.length + ' чел.');
 
-  const journal = $('journal');
-  journal.innerHTML = g.logs
-    .slice(0, 28)
-    .map((l) => `<div class="row"><span class="t">${l.time}</span>${l.text}</div>`)
-    .join('');
+  setHtml(
+    $('journal'),
+    g.logs
+      .slice(0, 60)
+      .map((l) => `<div class="row"><span class="t">${l.time}</span>${l.text.replace(/^Ачивка: \S+ /, 'Ачивка: ')}</div>`)
+      .join(''),
+  );
 
   updateToolbar();
   flushAchievements();
@@ -243,7 +205,7 @@ function updateHUD() {
 }
 
 function supplyChip(ico: string, n: number, title: string) {
-  return `<span class="supply-chip" title="${title}"><i>${ico}</i><b>${n}</b></span>`;
+  return `<span class="chip" title="${title}">${icon(ico)}<b>${n}</b></span>`;
 }
 
 function wrapLog() {
@@ -251,7 +213,8 @@ function wrapLog() {
   const orig = game.log.bind(game);
   game.log = (text: string, showMsg = true, voice?: string) => {
     const r = orig(text, showMsg, voice);
-    if (showMsg && r) toast(text);
+    // В лагере реплики уже видны в журнале встречи
+    if (showMsg && r && !campOpen) toast(text, WARN_TEXT.test(text) ? 'warn' : 'note');
     updateHUD();
     return r;
   };
@@ -296,7 +259,7 @@ function resize() {
   const w = canvas.clientWidth;
   const h = canvas.clientHeight;
   scene.resize(w, h);
-  updateActionChrome();
+  updateDock();
 }
 
 let last = performance.now();
@@ -305,6 +268,12 @@ let started = false;
 function frame(now: number) {
   if (!game || !scene) return;
   started = true;
+  // Подтверждение ставит поход на паузу, как прежний confirm()
+  if ($<HTMLDialogElement>('confirmDialog').open) {
+    last = now;
+    requestAnimationFrame(frame);
+    return;
+  }
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
 
@@ -323,7 +292,7 @@ function frame(now: number) {
   if (mapOpen && game.phone > 0) {
     if (game.drainPhoneMap(dt)) {
       closeMap();
-      toast('Телефон сел. Карта закрыта.');
+      toast('Телефон сел. Карта закрыта.', 'warn');
     }
   }
 
@@ -380,16 +349,9 @@ function frame(now: number) {
     audio.battle(s.hitBoss, s.hitKolya);
   }
 
-  // Стрелка курса — отдельный островок под блоком часов/рекомендаций
+  // Стрелка курса под часами
   const compass = $('navCompass');
   const arrow = $('hudRouteArrow');
-  const clockBox = $('hudTime').closest('.trip-clock') as HTMLElement;
-  if (clockBox) {
-    const r = clockBox.getBoundingClientRect();
-    const gameBox = $('game').getBoundingClientRect();
-    compass.style.top = `${r.bottom - gameBox.top + 8}px`;
-    compass.style.left = `${r.left - gameBox.left}px`;
-  }
   if (game.plannedDest && !mapOpen && !campOpen) {
     const dx = game.plannedDest.x - game.rx;
     const dy = game.plannedDest.y - game.ry;
@@ -411,7 +373,7 @@ function frame(now: number) {
   const tipEl = $('partyTip');
   const tip = game.nextPartyTip();
   if (tip) {
-    tipEl.textContent = tip;
+    setText('partyTip', tip);
     tipEl.classList.toggle('zombie', phrases.zombieTips.includes(tip));
     tipEl.classList.remove('hidden');
   } else {
@@ -424,7 +386,6 @@ function frame(now: number) {
   scene.render();
   flushFloatPops();
   updateMapScale();
-  updateActionChrome();
 
   if (mapOpen && mapUi) {
     mapUi.resize();
@@ -453,6 +414,7 @@ function frame(now: number) {
     const { camp } = game.world.meta;
     if (Math.hypot(game.x - camp.x, game.y - camp.y) < 2.2) {
       campOpen = true;
+      closePanels();
       keys.clear();
       game.campDone = false;
       if (game.bossHp != null && game.bossHp <= 0) game.bossHp = null;
@@ -500,7 +462,7 @@ function handleKeys(now: number) {
 function openMap() {
   if (!game) return;
   if (game.phone <= 0) {
-    toast('Телефон сел. Карта недоступна.');
+    toast('Телефон сел. Карта недоступна.', 'warn');
     return;
   }
   game.onMapOpen();
@@ -605,18 +567,18 @@ function updateMapScale() {
   const y = 16;
   const segments = 4;
   const segW = barPx / segments;
-  ctx.fillStyle = '#d8dcc8';
-  ctx.font = '600 11px Manrope, Segoe UI, sans-serif';
+  ctx.fillStyle = THEME.text;
+  ctx.font = `600 12px ${THEME.fontNum}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'bottom';
   const label = meters >= 1000 ? `${(meters / 1000).toFixed(meters % 1000 ? 1 : 0)} км` : `${meters} м`;
   ctx.fillText(label, (x0 + x1) / 2, y - 4);
 
   for (let i = 0; i < segments; i++) {
-    ctx.fillStyle = i % 2 === 0 ? '#e8ecd8' : '#1a221c';
+    ctx.fillStyle = i % 2 === 0 ? THEME.text : THEME.bg;
     ctx.fillRect(x0 + i * segW, y, segW, 6);
   }
-  ctx.strokeStyle = '#c4c6ac';
+  ctx.strokeStyle = THEME.text;
   ctx.lineWidth = 1;
   ctx.strokeRect(x0, y, barPx, 6);
   ctx.beginPath();
@@ -633,7 +595,7 @@ function drawCompass() {
   show($('compassLegend'), !broken);
   show($('compassBrokenHint'), broken);
   if (broken) {
-    const color = '#c9b36a';
+    const color = THEME.brass;
     const lengths = [98, 86, 74, 62, 50];
     drawDial(
       $<HTMLCanvasElement>('compassCanvas'),
@@ -649,8 +611,8 @@ function drawCompass() {
   const toCamp = bearing(scene.camera, camp.x - game.rx, camp.y - game.ry);
   const toGoal = bearing(scene.camera, goal.x - game.rx, goal.y - game.ry);
   drawDial($<HTMLCanvasElement>('compassCanvas'), [
-    { angle: toGoal, length: 94, color: '#e0b84a' },
-    { angle: toCamp, length: 65, color: '#4ec7c4' },
+    { angle: toGoal, length: 94, color: THEME.goal },
+    { angle: toCamp, length: 65, color: THEME.camp },
   ]);
   $('campHour').textContent = clockDirection(toCamp);
   $('goalHour').textContent = clockDirection(toGoal);
@@ -660,35 +622,40 @@ function updateRestMenu() {
   if (!game) return;
   const box = $('restActions');
   const g = game;
-  const btns: { id: string; label: string; disabled?: boolean; title?: string }[] = [
-    { id: 'snickers', label: `Сникерс (${g.inv.snickers || 0})`, disabled: !g.inv.snickers },
-    { id: 'nuts', label: `Орехи (${g.inv.nuts || 0})`, disabled: !g.inv.nuts },
-    { id: 'water', label: `Вода (${g.inv.water || 0})`, disabled: !g.inv.water || g.water >= 99 },
+  const btns: { id: string; ico: string; label: string; disabled?: boolean; title?: string }[] = [
+    { id: 'snickers', ico: 'snickers', label: `Сникерс (${g.inv.snickers || 0})`, disabled: !g.inv.snickers },
+    { id: 'nuts', ico: 'nuts', label: `Орехи (${g.inv.nuts || 0})`, disabled: !g.inv.nuts },
+    { id: 'water', ico: 'water', label: `Вода (${g.inv.water || 0})`, disabled: !g.inv.water || g.water >= 99 },
     {
       id: 'stewCold',
+      ico: 'stew',
       label: `Холодная тушёнка (${g.inv.stew || 0})`,
       disabled: !g.inv.stew,
     },
     {
       id: 'stewHot',
+      ico: 'pot',
       label: `Горячая тушёнка`,
       disabled: !g.inv.stew || !g.inv.pot || (!g.restFire && !g.inv.stove),
       title: 'Нужны котелок и огонь',
     },
     {
       id: 'fire',
+      ico: 'fire',
       label: g.restFire ? 'Костёр горит' : 'Развести костёр',
       disabled: g.restFire || !canMakeFire(g.inv, g.wet),
       title: 'Нужна турбозажигалка, сухие спички или горелка',
     },
     {
       id: 'mushroom',
+      ico: 'mushroom',
       label: 'Грибы рядом',
       disabled: !g.nearObj('mushroom', 2),
     },
-    { id: 'socks', label: 'Сменить носки', disabled: !g.inv.socks },
+    { id: 'socks', ico: 'socks', label: 'Сменить носки', disabled: !g.inv.socks },
     {
       id: 'med',
+      ico: 'med',
       label: g.injury > 0 ? `Аптечка (травма ${Math.round(g.injury)})` : 'Аптечка',
       disabled: !g.inv.med,
     },
@@ -696,7 +663,7 @@ function updateRestMenu() {
   box.innerHTML = btns
     .map(
       (b) =>
-        `<button type="button" data-rest="${b.id}" ${b.disabled ? 'disabled' : ''} title="${b.title || ''}">${b.label}</button>`,
+        `<button type="button" class="btn" data-rest="${b.id}" ${b.disabled ? 'disabled' : ''} title="${b.title || ''}">${icon(b.ico)}<span>${b.label}</span></button>`,
     )
     .join('');
 }
@@ -734,32 +701,44 @@ function showResults() {
   if (!game) return;
   const g = game;
   const s = g.stats;
-  const rows: [string, string][] = [
-    ['Карта (seed)', String(g.world.meta.seed)],
-    ['Время', `день ${g.day}, ${g.clock}`],
-    ['Пройдено', `${s.km.toFixed(2)} км`],
-    ['Шаги (~80 см)', String(s.steps)],
-    ['Сожжено ккал', fmt(s.burn)],
-    ['Фото / бобробаллы', `${s.photos} / ${s.points}`],
-    ['Сникерсы / грибы', `${s.snacks} / ${s.fungi}`],
-    ['Несварения', String(s.indigestion)],
-    ['Тухлые банки', String(s.badCans)],
-    ['Горячие / холодные обеды', `${s.hotMeals} / ${s.coldMeals}`],
-    ['Вода (бутылки)', String(s.waterDrunk)],
-    ['Падения / застревания', `${s.falls} / ${s.stuck}`],
-    ['Ругань', String(s.swears)],
-    ['Спутники потеряны / найдены', `${s.lossCount} / ${s.reunions}`],
-    ['Зомби в группе', String(s.zombieJoined)],
-    ['Кабаны', String(s.boarCount)],
-    ['Ночёвки / привалы', `${s.sleepCount} / ${s.restCount}`],
-    ['Зарядки телефона', String(s.chargeCount)],
-    ['Припасы от спутников', String(s.sharedTotal)],
-    ['Расчищено топориком', String(s.cleared)],
-    ['Бобров встречено', String(s.beaversSeen)],
-    ['Фото погрызов', String(s.gnawPhotos)],
+  const groups: [string, [string, string][]][] = [
+    ['Маршрут', [
+      ['Карта (seed)', String(g.world.meta.seed)],
+      ['Время', `день ${g.day}, ${g.clock}`],
+      ['Пройдено', `${s.km.toFixed(2)} км`],
+      ['Шаги (~80 см)', String(s.steps)],
+      ['Падения / застревания', `${s.falls} / ${s.stuck}`],
+      ['Расчищено топориком', String(s.cleared)],
+    ]],
+    ['Питание', [
+      ['Сожжено ккал', fmt(s.burn)],
+      ['Сникерсы / грибы', `${s.snacks} / ${s.fungi}`],
+      ['Горячие / холодные обеды', `${s.hotMeals} / ${s.coldMeals}`],
+      ['Вода (бутылки)', String(s.waterDrunk)],
+      ['Несварения', String(s.indigestion)],
+      ['Тухлые банки', String(s.badCans)],
+    ]],
+    ['Наблюдения', [
+      ['Фото / бобробаллы', `${s.photos} / ${s.points}`],
+      ['Фото погрызов', String(s.gnawPhotos)],
+      ['Бобров встречено', String(s.beaversSeen)],
+      ['Кабаны', String(s.boarCount)],
+      ['Ругань', String(s.swears)],
+    ]],
+    ['Отряд и быт', [
+      ['Спутники потеряны / найдены', `${s.lossCount} / ${s.reunions}`],
+      ['Зомби в группе', String(s.zombieJoined)],
+      ['Припасы от спутников', String(s.sharedTotal)],
+      ['Ночёвки / привалы', `${s.sleepCount} / ${s.restCount}`],
+      ['Зарядки телефона', String(s.chargeCount)],
+    ]],
   ];
-  const body = $('resultsTable').querySelector('tbody')!;
-  body.innerHTML = rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('');
+  $('resultsTable').innerHTML = groups
+    .map(
+      ([title, rows]) =>
+        `<section><h3>${title}</h3><dl>${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl></section>`,
+    )
+    .join('');
   $('finishLine').textContent = `Человек в Гарсингах · «${phrases.final}»`;
   const achBox = $('resultsAchievements');
   const unlocked = [...g.unlockedAchievements];
@@ -767,10 +746,11 @@ function showResults() {
     ? unlocked
         .map((id) => {
           const a = achievementById(id);
-          return `<span class="ach-chip">${a.icon} ${a.title}</span>`;
+          return `<span class="chip">${icon(ACHIEVEMENT_ICONS[id])}${a.title}</span>`;
         })
         .join('')
     : '';
+  closePanels();
   show($('results'), true);
 }
 
@@ -780,7 +760,7 @@ function act(name: string) {
   switch (name) {
     case 'photo': {
       if (game.phone <= 0) {
-        toast('Телефон сел — фото нельзя.');
+        toast('Телефон сел — фото нельзя.', 'warn');
         break;
       }
       const art = game.takePhoto();
@@ -875,7 +855,10 @@ function act(name: string) {
       show($('settingsOverlay'), true);
       break;
     case 'restart':
-      if (confirm('Начать заново? Текущий поход будет потерян.')) location.reload();
+      keys.clear();
+      void askRestart().then((ok) => {
+        if (ok) location.reload();
+      });
       break;
   }
   updateHUD();
@@ -883,31 +866,56 @@ function act(name: string) {
 
 function showInv() {
   if (!game) return;
-  const table = $('invList') as HTMLTableElement;
-  const body = table.tBodies[0] || table.createTBody();
-  body.innerHTML = ITEMS.filter((i) => game!.inv[i.id])
-    .map((i) => {
-      const qty = game!.inv[i.id];
-      const mass = (qty * i.w).toFixed(2);
-      const ico = ITEM_ICONS[i.id] || '📦';
-      return `<tr data-id="${i.id}">
-        <td><div class="inv-ico" title="${i.name}">${ico}</div></td>
-        <td>${i.name}</td>
-        <td>${qty}</td>
-        <td>${mass} кг</td>
-        <td><button type="button" class="discard" data-discard="${i.id}">Выкинуть</button></td>
-      </tr>`;
-    })
+  const inv = game.inv;
+  $('invTotal').innerHTML = `<span>Масса: <b class="num">${game.weight.toFixed(2)} кг</b></span><span>Припасы: <b class="num">${fmt(packCalories(inv))} ккал</b></span>`;
+  $('invList').innerHTML = ITEMS.filter((i) => inv[i.id])
+    .map(
+      (i) => `<div class="item-card" data-id="${i.id}">
+        <span class="item-ico">${icon(i.id)}</span>
+        <span class="desc"><b>${i.name}</b><small>${i.desc}</small></span>
+        <span class="amount">× ${inv[i.id]}<br />${(inv[i.id] * i.w).toFixed(2)} кг</span>
+        <button type="button" class="btn discard" data-discard="${i.id}" aria-label="Выкинуть: ${i.name}">${icon('trash')}<span class="lbl">Выкинуть</span></button>
+      </div>`,
+    )
     .join('');
   show($('invOverlay'), true);
 }
 
 // Events
+hydrateIcons();
 createSetupUI(startGame);
+
+$('setupSettings').onclick = () => show($('settingsOverlay'), true);
+$('hudToggle').onclick = () => {
+  const on = !$('fieldUi').classList.contains('open');
+  closePanels();
+  setPanel('hud', on);
+};
+$('toolMoreBtn').onclick = () => {
+  const on = !$('toolbar').classList.contains('more-open');
+  closePanels();
+  setPanel('more', on);
+};
+window.matchMedia(COMPACT_QUERY).addEventListener('change', closePanels);
+
+// Клик мимо окна закрывает его. Встречу в лагере, сон и итоги так закрыть нельзя
+for (const [id, close] of [
+  ['mapOverlay', closeMap],
+  ['compassOverlay', closeCompass],
+  ['invOverlay', () => show($('invOverlay'), false)],
+  ['settingsOverlay', () => show($('settingsOverlay'), false)],
+  ['achievementsOverlay', () => show($('achievementsOverlay'), false)],
+] as const) {
+  $(id).addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) close();
+  });
+}
 
 document.querySelector('.toolbar')!.addEventListener('click', (e) => {
   const btn = (e.target as HTMLElement).closest('button[data-act]') as HTMLButtonElement | null;
-  if (btn) act(btn.dataset.act!);
+  if (!btn) return;
+  closePanels();
+  act(btn.dataset.act!);
 });
 
 $('restStand').onclick = () => {
@@ -948,6 +956,8 @@ $('restActions').addEventListener('click', (e) => {
 });
 
 $('mapClose').onclick = closeMap;
+$('mapZoomIn').onclick = () => mapUi?.zoomBy(1.35);
+$('mapZoomOut').onclick = () => mapUi?.zoomBy(1 / 1.35);
 $('mapClear').onclick = () => game?.clearPlan();
 $('mapCharge').onclick = () => game?.chargePhone();
 $('compassClose').onclick = closeCompass;
@@ -998,7 +1008,8 @@ $('campContinue').onclick = () => {
 };
 
 $('mapCanvas').addEventListener('click', (e) => {
-  if (!game || !mapUi || e.detail === 0) return;
+  // Сдвиг и щипок карты не должны ставить точку маршрута
+  if (!game || !mapUi || e.detail === 0 || mapUi.gestured) return;
   const cell = mapUi.cellAt(e.clientX, e.clientY, game);
   if (!cell) return;
   const t = getTile(game.world, cell.x, cell.y);
@@ -1008,15 +1019,20 @@ $('mapCanvas').addEventListener('click', (e) => {
 });
 
 window.addEventListener('keydown', (e) => {
+  if ($<HTMLDialogElement>('confirmDialog').open) return;
+  if (e.key === 'Escape') {
+    show($('settingsOverlay'), false);
+    show($('achievementsOverlay'), false);
+  }
   if (!game || game.sleeping || campOpen) return;
   keys.add(e.code);
   if (e.repeat) return;
   const k = e.key.toLowerCase();
   if (k === 'escape') {
+    closePanels();
     closeMap();
     closeCompass();
     show($('invOverlay'), false);
-    show($('settingsOverlay'), false);
     if (game.restOpen) {
       game.endRest();
       show($('restMenu'), false);
@@ -1068,9 +1084,28 @@ $('view').addEventListener(
 );
 
 // Click-to-move on terrain; double-click = бег; повторный клик = стоп
+const pinching = attachPinch($('view'), (ratio) => {
+  if (scene) scene.setZoom(scene.targetZoom / ratio);
+});
+let tap: { id: number; x: number; y: number } | null = null;
+
 $('view').addEventListener('pointerdown', (e) => {
+  if (closePanels()) return;
+  if (e.pointerType !== 'touch') walkTo(e);
+  else tap = pinching() ? null : { id: e.pointerId, x: e.clientX, y: e.clientY };
+});
+$('view').addEventListener('pointerup', (e) => {
+  if (!tap || tap.id !== e.pointerId) return;
+  const moved = Math.hypot(e.clientX - tap.x, e.clientY - tap.y);
+  tap = null;
+  if (moved < 14 && !pinching()) walkTo(e);
+});
+$('view').addEventListener('pointercancel', () => {
+  tap = null;
+});
+
+function walkTo(e: PointerEvent) {
   if (!game || !scene || mapOpen || compassOpen || game.restOpen || game.done || game.sleeping || game.chopping) return;
-  if ((e.target as HTMLElement).closest('.toolbar, .hud, .overlay, .modal')) return;
   const canvas = $('view') as unknown as HTMLCanvasElement;
   const rect = canvas.getBoundingClientRect();
   const ndc = new THREE.Vector2(
@@ -1095,7 +1130,7 @@ $('view').addEventListener('pointerdown', (e) => {
   lastClickAt = now;
   lastClickTile = { x: tx, y: ty };
   game.setTarget(tx, ty, isDouble || e.detail >= 2);
-});
+}
 
 $('volVoice').oninput = (e) => audio.setVolumes({ voice: Number((e.target as HTMLInputElement).value) });
 $('volSfx').oninput = (e) => audio.setVolumes({ sfx: Number((e.target as HTMLInputElement).value) });
@@ -1104,6 +1139,13 @@ $('muteAll').onchange = (e) => audio.setMuted((e.target as HTMLInputElement).che
 $('uiScale').oninput = (e) => {
   document.documentElement.style.setProperty('--ui-scale', (e.target as HTMLInputElement).value);
 };
+
+function syncSettingsOutputs() {
+  document.querySelectorAll<HTMLOutputElement>('#settingsOverlay output').forEach((out) => {
+    out.value = Math.round(Number($<HTMLInputElement>(out.htmlFor.value).value) * 100) + '%';
+  });
+}
+$('settingsOverlay').addEventListener('input', syncSettingsOutputs);
 
 // Persist settings
 try {
@@ -1128,6 +1170,8 @@ try {
 } catch {
   /* ignore */
 }
+
+syncSettingsOutputs();
 
 window.addEventListener('beforeunload', () => {
   localStorage.setItem(

@@ -1,0 +1,165 @@
+/* Компактная раскладка: телефоны, планшеты вертикально и низкие окна.
+   Условие дублируется в COMPACT_QUERY (src/ui/theme.ts) */
+@media (max-width: 899.98px), (max-height: 560px) {
+  /* ---------- Полоса главных показателей, остальное по кнопке ---------- */
+  .field-ui {
+    right: auto;
+    flex-direction: column;
+    justify-content: flex-start;
+    align-items: stretch;
+    gap: 6px;
+    width: min(480px, 100%);
+    padding: calc(6px + var(--safe-t)) calc(6px + var(--safe-r)) 6px calc(6px + var(--safe-l));
+  }
+
+  .field-ui.open {
+    z-index: var(--z-hud-open);
+  }
+
+  .field-left {
+    display: contents;
+  }
+
+  .trip-clock {
+    position: relative;
+    flex-shrink: 0;
+    min-height: 54px;
+    padding: var(--s1) 58px var(--s1) var(--s2);
+  }
+
+  #hudTime {
+    font-size: 19px;
+  }
+
+  .party-tip {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    padding-top: 0;
+    border-top: 0;
+    font-size: 12px;
+  }
+
+  .hud-toggle {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    display: inline-flex;
+    pointer-events: auto;
+  }
+
+  .hud {
+    order: 1;
+    width: auto;
+    min-height: 0;
+    flex-shrink: 1;
+    gap: 6px;
+  }
+
+  .nav-compass {
+    order: 2;
+  }
+
+  .field-ui:not(.open) .hud-more,
+  .field-ui:not(.open) .bar:is([data-bar='wet'], [data-bar='rage'], [data-bar='phone']):not(.crit) {
+    display: none;
+  }
+
+  .field-ui:not(.open) .hud-card {
+    padding: var(--s1) var(--s2);
+  }
+
+  .field-ui:not(.open) .bars {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--s1) var(--s2);
+    margin: 0;
+  }
+
+  .field-ui:not(.open) .bar {
+    grid-template-columns: 16px 1fr;
+    gap: 2px var(--s1);
+  }
+
+  .field-ui:not(.open) .bar .ico {
+    width: 16px;
+    height: 16px;
+  }
+
+  .field-ui:not(.open) .bar .lbl {
+    display: none;
+  }
+
+  .field-ui:not(.open) .bar .track {
+    grid-area: 2 / 1 / 3 / 3;
+    height: 6px;
+  }
+
+  .field-ui.open .hud {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    pointer-events: auto;
+  }
+
+  .field-ui.open .hud-card:not(.sheet) {
+    background: var(--panel);
+  }
+
+  .field-ui.open .nav-compass {
+    display: none;
+  }
+
+  .field-ui.open .journal-wrap {
+    flex-shrink: 0;
+  }
+
+  .field-ui.open .journal {
+    overflow: visible;
+  }
+
+  .view-rotate {
+    display: none;
+  }
+
+  .rest-dock {
+    right: calc(var(--s2) + var(--safe-r));
+    left: calc(var(--s2) + var(--safe-l));
+    width: auto;
+    max-height: 48%;
+  }
+
+  .rest-actions {
+    grid-template-columns: repeat(auto-fill, minmax(134px, 1fr));
+  }
+
+  /* ---------- Окна выезжают снизу ---------- */
+  .overlay {
+    align-items: flex-end;
+    padding: calc(var(--s2) + var(--safe-t)) var(--safe-r) 0 var(--safe-l);
+  }
+
+  #sleepOverlay {
+    align-items: center;
+  }
+
+  .modal-body {
+    padding-bottom: calc(var(--s4) + var(--safe-b));
+  }
+
+  .map-modal {
+    height: 100%;
+  }
+
+  .map-tools,
+  .map-legend {
+    padding-inline: var(--s2);
+  }
+
+  .map-view {
+    margin: 0 var(--s2);
+  }
+
+  .map-legend {
+    padding-bottom: calc(var(--s2) + var(--safe-b));
+  }
+}

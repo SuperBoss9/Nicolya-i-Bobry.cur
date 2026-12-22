@@ -17,9 +17,14 @@
 
 ## Шрифты
 
-- [Manrope](https://fonts.google.com/specimen/Manrope) — OFL
-- [IBM Plex Sans](https://fonts.google.com/specimen/IBM+Plex+Sans) — OFL  
-  Подключаются через Google Fonts CDN в `src/styles/main.css`. Для полностью офлайн-режима скачайте файлы локально и замените `@import`.
+- [Oswald](https://fonts.google.com/specimen/Oswald) — OFL 1.1
+- [IBM Plex Sans и IBM Plex Mono](https://github.com/IBM/plex) — OFL 1.1
+
+Файлы WOFF2 из пакетов Fontsource и тексты лицензий лежат в `public/fonts/`.
+
+## Иконки
+
+SVG-иконки интерфейса в `src/ui/icons.ts` и `src/ui/itemIcons.ts` нарисованы для проекта.
 
 ## Аудио
 
