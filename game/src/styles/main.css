@@ -1635,6 +1635,10 @@ kbd {
     display: none;
   }
 
+  .view-rotate {
+    display: none !important;
+  }
+
   .trip-clock {
     top: 6px;
     left: 6px;
